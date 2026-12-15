@@ -391,12 +391,12 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅** — REST + CLI + MCP server
-(13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`) with
-scheduler + skills + structure files. Live-verified matrix in README.
-POC-scope notes: ACL principals are api-key + source (users/groups ride
-the same shape later); connector LLM-merge mode and the git committer
-(§5) remain post-POC. Remaining: M6 polish.
+**Done (POC): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅** — REST + CLI + MCP
+server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`)
+with scheduler + skills + structure files + docs/CI. Live-verified matrix
+in README. Post-POC backlog (spec'd, not built): git committer/importer
+(§5), connector LLM-merge mode, remote git URLs + website crawler,
+users/groups (same `Principal` shape), conversational agent/Slack (§9).
 
 1. **M0 skeleton** — workspace, server boots, migrations, `node` CRUD + tree,
    JWT auth, `ls/cat/put` via REST+CLI. *(walking skeleton)*
@@ -409,6 +409,12 @@ the same shape later); connector LLM-merge mode and the git committer
 6. **M5 connectors** — trait, scheduler, fs/git/website, merge prompts;
    skills + structure files.
 7. **M6 polish** — OpenAPI export, Docker Compose, docs site, seed demo.
+
+**M6 done (POC scope):** Docker Compose ✅, API contract as `docs/API.md` ✅
+(a maintained reference instead of generated OpenAPI — generating would mean
+annotating every handler with `utoipa`, deferred), CI with fmt+clippy `-D
+warnings` ✅, `.env.example` ✅. Docs site and seed demo remain community
+nice-to-haves; README + DESIGN + API.md carry the POC.
 
 Each milestone ends with integration tests against a Postgres (testcontainers)
 and a `docker compose` smoke run.

@@ -5,11 +5,12 @@ Versioned, access-controlled Markdown with hybrid retrieval (keyword +
 semantic), change review, and first-class API/CLI interfaces — the
 context-repository pattern rebuilt in Rust.
 
-> POC status: M0–M5 walking skeleton is **live and tested end-to-end**
-> (tree, versions, change review, protection, merge-on-stale-write,
+> POC status: **all milestones (M0–M6) are live and tested end-to-end** —
+> tree, versions, change review, protection, merge-on-stale-write,
 > hybrid/keyword/regex search, retrieval audit log, per-key ACLs,
-> connectors with background sync, skills & structure files). See
-> `DESIGN.md` for the full architecture spec and milestone plan.
+> connectors with background sync, skills & structure files. See
+> `DESIGN.md` for the architecture spec and `docs/API.md` for the
+> HTTP contract.
 
 ## Why
 
@@ -34,6 +35,9 @@ vctx protect guides                       # changes now require review
 vctx changes list
 vctx changes accept <id>
 ```
+
+The full HTTP contract — every route, payload shape, error code, and ACL
+requirement — lives in [`docs/API.md`](docs/API.md).
 
 ## What works today (POC)
 
