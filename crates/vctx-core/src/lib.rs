@@ -5,11 +5,13 @@
 //! performs no IO — storage lives in `vctx-db`, transport in `vctx-server`.
 
 pub mod chunk;
+pub mod connect;
 pub mod embed;
 pub mod error;
 pub mod ids;
 pub mod merge;
 pub mod model;
+pub mod skill;
 
 pub use error::Error;
 pub use ids::Id;

@@ -98,6 +98,26 @@ pub struct RevokeReq {
     pub path: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSourceReq {
+    pub name: String,
+    pub connector: String,
+    #[serde(default)]
+    pub config: serde_json::Value,
+    pub target_path: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub schedule_secs: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PublishSkillReq {
+    pub name: String,
+    pub content: String,
+}
+
 /// Free-form JSON body fallback so accept with empty body works.
 #[allow(dead_code)]
 pub type EmptyBody = Option<Value>;

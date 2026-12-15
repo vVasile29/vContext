@@ -142,5 +142,6 @@ where
         workspace_id: r.try_get::<Id, _>("workspace_id").unwrap_or_default(),
         key_id: r.try_get::<Id, _>("id").unwrap_or_default(),
         actor: r.try_get::<String, _>("name").unwrap_or_default(),
+        kind: vctx_core::PrincipalKind::ApiKey,
     }))
 }

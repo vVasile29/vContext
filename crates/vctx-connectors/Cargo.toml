@@ -1,0 +1,15 @@
+[package]
+name = "vctx-connectors"
+description = "vContext builtin connectors: filesystem and git repo import behind the Connector trait."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vctx-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

@@ -5,6 +5,7 @@ members = [
     "crates/vctx-db",
     "crates/vctx-embed",
     "crates/vctx-mcp",
+    "crates/vctx-connectors",
     "crates/vctx-server",
     "crates/vctx-cli",
 ]
@@ -45,6 +46,7 @@ sha2 = "0.10"
 hex = "0.4"
 # errors + logging
 thiserror = "2"
+async-trait = "0.1"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -61,6 +63,7 @@ vctx-core = { path = "crates/vctx-core" }
 vctx-db = { path = "crates/vctx-db" }
 vctx-embed = { path = "crates/vctx-embed" }
 vctx-mcp = { path = "crates/vctx-mcp" }
+vctx-connectors = { path = "crates/vctx-connectors" }
 
 [profile.release]
 lto = "thin"

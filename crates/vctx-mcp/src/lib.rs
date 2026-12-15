@@ -433,6 +433,66 @@ impl VctxMcp {
             Err(e) => fail(format!("{} ({})", e, e.code())),
         }
     }
+    #[tool(
+        description = "List published skills (instruction packs under /.skills/) with names and descriptions. Check these before starting recurring workflows.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_skills(&self) -> Result<String, ErrorData> {
+        match self.services.list_skills(&self.principal).await {
+            Ok(skills) => {
+                if skills.is_empty() {
+                    return Ok("(no skills published)".into());
+                }
+                let mut out = String::new();
+                for (path, m) in skills {
+                    out.push_str(&format!("{} — {}  ({})\n", m.name, m.description, path));
+                }
+                Ok(out)
+            }
+            Err(e) => Err(fail_err(e)),
+        }
+    }
+
+    #[tool(
+        description = "Read a published skill's full instructions by name (omit the .md).",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_skill(
+        &self,
+        Parameters(SkillParams { name }): Parameters<SkillParams>,
+    ) -> Result<String, ErrorData> {
+        match self.services.get_skill(&self.principal, &name).await {
+            Ok(content) => Ok(content),
+            Err(e) => fail_txt(format!("{} ({})", e, e.code())),
+        }
+    }
+
+    #[tool(
+        description = "Folder instruction chain (.context.md files from the root down to the target) — read before writing into a path so folder conventions are respected.",
+        annotations(read_only_hint = true)
+    )]
+    async fn folder_context(
+        &self,
+        Parameters(ContextParams { path }): Parameters<ContextParams>,
+    ) -> Result<String, ErrorData> {
+        match self.services.folder_context(&self.principal, &path).await {
+            Ok(ctx) if ctx.trim().is_empty() => Ok("(no .context.md guidance for this path)".into()),
+            Ok(ctx) => Ok(ctx),
+            Err(e) => Err(fail_err(e)),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SkillParams {
+    /// Skill name, with or without the .md suffix.
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ContextParams {
+    /// Repository path you are about to read or write, e.g. "guides/deploy.md".
+    pub path: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

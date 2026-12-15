@@ -4,6 +4,7 @@ mod api;
 mod auth;
 mod dto;
 mod mcp;
+mod sync;
 
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use vctx_db::services::Services;
 
 pub struct AppState {
     pub services: Services,
+    pub engine: sync::SyncEngine,
 }
 
 #[tokio::main]
@@ -60,8 +62,15 @@ async fn main() -> anyhow::Result<()> {
     };
     tracing::info!(provider = embedder.info().provider, model = embedder.info().model, dims = embedder.info().dims, "embedder ready");
     let state = Arc::new(AppState {
+        engine: sync::SyncEngine::new(Services::new(db.clone(), embedder.clone()), vctx_connectors::Registry::builtin()),
         services: Services::new(db, embedder),
     });
+
+    // Continuous updates: heartbeat that runs whichever sources are due.
+    tokio::spawn(sync::scheduler(
+        Arc::new(state.engine.clone()),
+        state.services.clone(),
+    ));
 
     let api_routes = Router::new()
         .route("/v1/tree", get(api::tree))
@@ -79,6 +88,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/search", post(api::search))
         .route("/v1/keys", get(api::list_keys).post(api::create_key))
         .route("/v1/acls", get(api::list_access).put(api::grant).delete(api::revoke))
+        .route("/v1/connectors", get(api::list_connectors))
+        .route("/v1/sources", get(api::list_sources).post(api::create_source))
+        .route("/v1/sources/{id}", axum::routing::delete(api::delete_source))
+        .route("/v1/sources/{id}/sync", post(api::sync_source))
+        .route("/v1/skills", get(api::list_skills).post(api::publish_skill))
+        .route("/v1/skills/{name}", get(api::get_skill))
+        .route("/v1/context", get(api::folder_context))
         .route("/v1/admin/reindex", post(api::reindex))
         // everything under /v1 (except admin/init below) needs a valid key
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_api_key));

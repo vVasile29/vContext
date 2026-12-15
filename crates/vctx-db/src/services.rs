@@ -14,7 +14,7 @@ use sqlx::Row;
 use vctx_core::merge::{three_way, with_path};
 use vctx_core::{
     Change, ChangeStatus, Edit, EditKind, Error, Id, InitRequest, InitResponse, Level, Node,
-    NodeKind, Principal, SearchHit, SearchMode,
+    NodeKind, Principal, PrincipalKind, SearchHit, SearchMode,
 };
 
 use crate::acl;
@@ -24,7 +24,9 @@ use crate::keys;
 use crate::nodes;
 use crate::pool::Db;
 use crate::search::{self, SearchRequest};
+use crate::sources;
 use vctx_core::embed::Embedder;
+use vctx_core::skill::{self, SkillMeta};
 
 /// Input edit as supplied by clients (paths address targets; ids optional).
 #[derive(Debug, Clone)]
@@ -65,16 +67,16 @@ impl Services {
     // level *hide* the target (NotFound, no existence leak); writes that
     // fail a required level say Forbidden.
 
-    /// Workspace baseline for the acting key (absent row ⇒ Full/owner).
+    /// Workspace baseline for the acting principal (absent row ⇒ Full/owner).
     async fn baseline(&self, p: &Principal) -> vctx_core::Result<Level> {
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::baseline(&mut *conn, p.workspace_id, p.key_id).await
+        acl::baseline(&mut *conn, p.workspace_id, p.kind.as_str(), p.key_id).await
     }
 
     /// Effective access level of the acting key on a node.
     async fn level(&self, p: &Principal, node_id: Id) -> vctx_core::Result<Level> {
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::effective(&mut *conn, p.workspace_id, p.key_id, node_id).await
+        acl::effective(&mut *conn, p.workspace_id, p.kind.as_str(), p.key_id, node_id).await
     }
 
     /// Require `min` on an existing node.
@@ -152,7 +154,8 @@ impl Services {
                 return Err(Error::Invalid("grants address folders".into()));
             }
         }
-        acl::grant(&mut *tx, p.workspace_id, key_id, node_id, level).await?;
+        acl::grant(&mut *tx, p.workspace_id, PrincipalKind::ApiKey.as_str(), key_id, node_id, level)
+            .await?;
         tx.commit().await.map_err(crate::err::e)?;
         tracing::info!(key = %key_id, level = level.as_str(), node = ?node_id, "access granted");
         Ok(())
@@ -168,7 +171,7 @@ impl Services {
     ) -> vctx_core::Result<bool> {
         self.require_owner(p, "revoking access").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let removed = acl::revoke(&mut *tx, key_id, node_id).await?;
+        let removed = acl::revoke(&mut *tx, PrincipalKind::ApiKey.as_str(), key_id, node_id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(removed)
     }
@@ -181,7 +184,7 @@ impl Services {
     ) -> vctx_core::Result<Vec<(String, String)>> {
         self.require_owner(p, "listing access").await?;
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::list_grants(&mut *conn, p.workspace_id, key_id).await
+        acl::list_grants(&mut *conn, p.workspace_id, PrincipalKind::ApiKey.as_str(), key_id).await
     }
 
     // ------------------------------------------------------------------ tree
@@ -532,7 +535,7 @@ impl Services {
             return Ok(());
         }
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        if acl::has_grants(&mut *conn, p.workspace_id, p.key_id).await? {
+        if acl::has_grants(&mut *conn, p.workspace_id, p.kind.as_str(), p.key_id).await? {
             Ok(())
         } else {
             Err(Error::Forbidden("no access to this workspace".into()))
@@ -635,6 +638,170 @@ impl Services {
         let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(change)
+    }
+
+    // --------------------------------------------------------------- sources
+
+    /// Register a continuous-update source. Owner action: the caller's Full
+    /// baseline authorizes creating the import folder and granting the
+    /// source principal its scoped access (none + edit on the target).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_source(
+        &self,
+        p: &Principal,
+        name: &str,
+        connector: &str,
+        config: &serde_json::Value,
+        target_path: &str,
+        mode: &str,
+        schedule_secs: i32,
+    ) -> vctx_core::Result<sources::Source> {
+        self.require_owner(p, "creating sources").await?;
+        if mode != "mirror" {
+            return Err(Error::Invalid(format!(
+                "sync mode `{mode}` is not implemented yet (only `mirror`)"
+            )));
+        }
+        let target = nodes::split_path(target_path.trim_matches('/')).join("/");
+        if target.is_empty() {
+            return Err(Error::Invalid("targetPath must be a folder inside the workspace".into()));
+        }
+        let id = vctx_core::new_id();
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        let folder = nodes::ensure_folder_chain(&mut *tx, p.workspace_id, &target).await?;
+        let src =
+            sources::insert(&mut *tx, id, p.workspace_id, name, connector, config, &target, mode, schedule_secs, folder.id)
+                .await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        tracing::info!(source = %id, connector, target, "source registered");
+        Ok(src)
+    }
+
+    pub async fn list_sources(&self, p: &Principal) -> vctx_core::Result<Vec<sources::Source>> {
+        self.require_review_visible(p).await?;
+        sources::list(self.db.pool(), p.workspace_id).await
+    }
+
+    /// Owner-gated fetch used by the manual sync endpoint (a run executes
+    /// as the source's own principal, so the *trigger* is the privileged
+    /// act).
+    pub async fn get_source(&self, p: &Principal, id: Id) -> vctx_core::Result<sources::Source> {
+        self.require_owner(p, "running syncs").await?;
+        sources::get_by_id(self.db.pool(), p.workspace_id, id).await
+    }
+
+    pub async fn delete_source(&self, p: &Principal, id: Id) -> vctx_core::Result<()> {
+        self.require_owner(p, "deleting sources").await?;
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        sources::delete(&mut *tx, p.workspace_id, id).await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        Ok(())
+    }
+
+    /// The principal a sync run acts as. It has exactly: baseline `none` +
+    /// `edit` on the target folder — so imports respect the tree, protection
+    /// parks them, and nothing else is writable. (Note: list/search
+    /// visibility filtering is for api-key principals; sources only ever
+    /// write through their target subtree.)
+    pub fn source_principal(ws: Id, src: &sources::Source) -> Principal {
+        Principal {
+            workspace_id: ws,
+            key_id: src.id,
+            actor: format!("source:{}", src.name),
+            kind: PrincipalKind::Source,
+        }
+    }
+
+    pub async fn record_source_run(
+        &self,
+        id: Id,
+        cursor: &str,
+        status: &str,
+    ) -> vctx_core::Result<()> {
+        sources::record_run(self.db.pool(), id, cursor, status).await
+    }
+
+    // ---------------------------------------------------------------- skills
+
+    /// Every skill file under `/.skills/` with its parsed header.
+    pub async fn list_skills(&self, p: &Principal) -> vctx_core::Result<Vec<(String, SkillMeta)>> {
+        let folder = match self.get_node_by_path(p, skill::SKILLS_DIR).await {
+            Ok(n) => n,
+            Err(Error::NotFound { .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let children = self.list_children(p, Some(folder.id)).await?;
+        let mut out = Vec::new();
+        for c in children {
+            if c.kind != NodeKind::File || !c.name.ends_with(".md") {
+                continue;
+            }
+            let (_, body) = self.get_content(p, c.id).await?;
+            let stem = c.name.trim_end_matches(".md");
+            out.push((c.path, skill::skill_meta(stem, &body)));
+        }
+        out.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        Ok(out)
+    }
+
+    /// `/.skills/<name>.md` content.
+    pub async fn get_skill(&self, p: &Principal, name: &str) -> vctx_core::Result<String> {
+        let name = name.trim_end_matches(".md");
+        let path = format!("{}/{}.md", skill::SKILLS_DIR, name);
+        let (_, body) = self.get_content_by_path(p, &path).await?;
+        Ok(body)
+    }
+
+    /// Publish (create or replace) a skill file through the ordinary change
+    /// pipeline — protection under `/.skills/` parks it like anything else.
+    pub async fn publish_skill(
+        &self,
+        p: &Principal,
+        name: &str,
+        content: &str,
+    ) -> vctx_core::Result<WriteOutcome> {
+        let name = name.trim().trim_end_matches(".md");
+        if name.is_empty() || name.contains('/') || name.contains(".\\") {
+            return Err(Error::Invalid("skill name must be a single path segment".into()));
+        }
+        let path = format!("{}/{}.md", skill::SKILLS_DIR, name);
+        match self.get_node_by_path(p, &path).await {
+            Ok(node) => self.put_content(p, node.id, content, Some(node.version)).await,
+            Err(Error::NotFound { .. }) => {
+                // Ensure the skills folder exists, then create the file.
+                self.create_folder(p, skill::SKILLS_DIR).await?;
+                let (change, node) = self.create_file(p, &path, content).await?;
+                Ok(match node {
+                    Some(n) => WriteOutcome::Applied { change, node: n },
+                    None => WriteOutcome::PendingReview(change),
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The folder chain's `.context.md` contents, outermost first — the
+    /// instruction payload to hand agents before touching `path`.
+    pub async fn folder_context(&self, p: &Principal, path: &str) -> vctx_core::Result<String> {
+        let mut out = String::new();
+        for ctx_path in skill::context_chain(path.trim_matches('/')) {
+            if let Ok((_, body)) = self.get_content_by_path(p, &ctx_path).await {
+                if !body.trim().is_empty() {
+                    out.push_str(&format!("## {ctx_path}\n\n{}\n\n", body.trim()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Convenience: node + content addressed by path.
+    pub async fn get_content_by_path(
+        &self,
+        p: &Principal,
+        path: &str,
+    ) -> vctx_core::Result<(Node, String)> {
+        let node = self.get_node_by_path(p, path).await?;
+        self.get_content(p, node.id).await
     }
 
     // ---------------------------------------------------------------- search

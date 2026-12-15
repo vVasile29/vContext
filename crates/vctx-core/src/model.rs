@@ -13,15 +13,36 @@ pub fn new_id() -> Id {
     Uuid::now_v7()
 }
 
-/// Who is acting. POC transport is an API key; the shape already allows
-/// users/groups later without touching call sites.
+/// Who is acting. POC transports are API keys and connector sources; the
+/// shape already allows users/groups later without touching call sites.
 #[derive(Debug, Clone, Serialize)]
 pub struct Principal {
     pub workspace_id: Id,
     /// The credential's stable id — the ACL principal.
     pub key_id: Id,
-    /// Display name of the credential (API key name).
+    /// Display name of the credential (API key name / source name).
     pub actor: String,
+    /// Which ACL principal namespace `key_id` lives in.
+    pub kind: PrincipalKind,
+}
+
+/// Principal namespaces. Both are addressed by the same ACL table: a
+/// connector source gets a baseline + subtree grant exactly like a key,
+/// so "connector output obeys protection and ACLs" needs no extra rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrincipalKind {
+    ApiKey,
+    Source,
+}
+
+impl PrincipalKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PrincipalKind::ApiKey => "api_key",
+            PrincipalKind::Source => "source",
+        }
+    }
 }
 
 /// Access levels, ordered. `none < read < edit < full`.

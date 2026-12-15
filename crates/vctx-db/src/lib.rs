@@ -21,6 +21,7 @@ pub mod nodes;
 pub mod pool;
 pub mod search;
 pub mod services;
+pub mod sources;
 
 pub use pool::Db;
 

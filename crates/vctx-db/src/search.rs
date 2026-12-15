@@ -38,9 +38,17 @@ pub async fn search(
     let fetch_limit = (req.limit * 2).max(20) as i64;
 
     // Full-baseline keys skip the readable-subtree filter entirely.
+    // (Visibility filtering is defined for api-key principals; sources do
+    // not authenticate to the query surface.)
     let full = {
         let mut conn = db.pool().acquire().await.map_err(e)?;
-        crate::acl::baseline(&mut *conn, principal.workspace_id, principal.key_id).await?
+        crate::acl::baseline(
+            &mut *conn,
+            principal.workspace_id,
+            vctx_core::PrincipalKind::ApiKey.as_str(),
+            principal.key_id,
+        )
+        .await?
     } == vctx_core::Level::Full;
 
     let hits = match req.mode {

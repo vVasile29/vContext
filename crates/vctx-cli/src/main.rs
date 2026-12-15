@@ -89,6 +89,20 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
+    /// Manage continuous-update sources (fs/git imports)
+    Source {
+        #[command(subcommand)]
+        cmd: SourceCmd,
+    },
+    /// Browse and publish skills (instruction packs under /.skills/)
+    Skills {
+        #[command(subcommand)]
+        cmd: SkillsCmd,
+    },
+    /// Print the .context.md instruction chain for a path
+    Context {
+        path: String,
+    },
     /// Rebuild the search index for all files
     Reindex,
     /// MCP-over-stdio bridge: speak MCP on stdin/stdout, forward to the
@@ -151,6 +165,51 @@ enum KeyCmd {
     Access {
         #[arg(value_name = "KEY")]
         key_ref: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SourceCmd {
+    /// Register a source; --config is connector JSON, e.g. '{"root":"/docs"}'
+    Add {
+        name: String,
+        #[arg(long)]
+        connector: String,
+        #[arg(long, default_value = "{}")]
+        config: String,
+        /// Folder the import lands in (created if missing)
+        #[arg(long)]
+        target: String,
+        #[arg(long, default_value = "mirror")]
+        mode: String,
+        #[arg(long, default_value_t = 300)]
+        schedule: i32,
+    },
+    /// List sources and their last run status
+    List,
+    /// Run a sync now (by name or id/prefix)
+    Sync {
+        source: String,
+    },
+    /// Remove a source (its imported files stay; its access grants are revoked)
+    Rm {
+        source: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsCmd {
+    /// List published skills
+    List,
+    /// Print a skill's instructions
+    Get {
+        name: String,
+    },
+    /// Create or replace a skill file (`--from -` reads stdin)
+    Publish {
+        name: String,
+        #[arg(long)]
+        from: String,
     },
 }
 
@@ -256,6 +315,29 @@ impl Api {
                 "`{target}` is ambiguous between {n} keys — {}",
                 hits.iter().map(|h| short(h)).collect::<Vec<_>>().join(", ")
             )),
+        }
+    }
+
+    /// Resolve a source by exact name, full id, or short id prefix.
+    async fn resolve_source(&self, target: &str) -> Result<Uuid> {
+        if let Ok(u) = Uuid::parse_str(target) {
+            return Ok(u);
+        }
+        let v = self.call(reqwest::Method::GET, "/v1/sources", None).await?;
+        let srcs = v.as_array().cloned().unwrap_or_default();
+        let by_name: Vec<&Value> = srcs.iter().filter(|s| s["name"] == target).collect();
+        if by_name.len() == 1 {
+            return Ok(Uuid::parse_str(by_name[0]["id"].as_str().unwrap_or_default())?);
+        }
+        let hits: Vec<String> = srcs
+            .iter()
+            .filter_map(|s| s["id"].as_str().map(str::to_string))
+            .filter(|id| id.starts_with(target))
+            .collect();
+        match hits.len() {
+            0 => Err(anyhow!("no source named or id-prefixed `{target}`")),
+            1 => Ok(Uuid::parse_str(&hits[0])?),
+            n => Err(anyhow!("`{target}` matches {n} sources — use the name or more characters")),
         }
     }
 }
@@ -532,6 +614,115 @@ async fn main() -> Result<()> {
                 }
             }
         },
+        Cmd::Source { cmd } => match cmd {
+            SourceCmd::Add { name, connector, config, target, mode, schedule } => {
+                let config: Value = serde_json::from_str(&config).context("--config must be valid JSON")?;
+                let v = api.call(
+                    reqwest::Method::POST,
+                    "/v1/sources",
+                    Some(json!({
+                        "name": name, "connector": connector, "config": config,
+                        "targetPath": target, "mode": mode, "scheduleSecs": schedule,
+                    })),
+                )
+                .await?;
+                println!(
+                    "source {} ({}) → {} every {}s  (id {})",
+                    v["name"].as_str().unwrap_or("?"),
+                    v["connector"].as_str().unwrap_or("?"),
+                    v["targetPath"].as_str().unwrap_or("?"),
+                    v["scheduleSecs"].as_i64().unwrap_or(0),
+                    short(v["id"].as_str().unwrap_or(""))
+                );
+            }
+            SourceCmd::List => {
+                let v = api.call(reqwest::Method::GET, "/v1/sources", None).await?;
+                for s in v.as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "{}  {:14} {:8} → {:<20} {}",
+                        short(s["id"].as_str().unwrap_or("")),
+                        s["name"].as_str().unwrap_or("?"),
+                        s["connector"].as_str().unwrap_or("?"),
+                        s["targetPath"].as_str().unwrap_or("?"),
+                        s["lastStatus"].as_str().unwrap_or("never run"),
+                    );
+                }
+            }
+            SourceCmd::Sync { source } => {
+                let id = api.resolve_source(&source).await?;
+                let v = api
+                    .call(reqwest::Method::POST, &format!("/v1/sources/{id}/sync"), Some(json!({})))
+                    .await?;
+                println!(
+                    "polled {} → {} created, {} updated, {} deleted, {} parked, {} skipped",
+                    v["polled"].as_i64().unwrap_or(0),
+                    v["created"].as_i64().unwrap_or(0),
+                    v["updated"].as_i64().unwrap_or(0),
+                    v["deleted"].as_i64().unwrap_or(0),
+                    v["parked"].as_i64().unwrap_or(0),
+                    v["skipped"].as_i64().unwrap_or(0),
+                );
+                if let Some(errs) = v["errors"].as_array() {
+                    for e in errs.iter().take(5) {
+                        println!("  ! {}", e.as_str().unwrap_or(""));
+                    }
+                }
+            }
+            SourceCmd::Rm { source } => {
+                let id = api.resolve_source(&source).await?;
+                api.call(reqwest::Method::DELETE, &format!("/v1/sources/{id}"), None).await?;
+                println!("source removed (imported files stay)");
+            }
+        },
+        Cmd::Skills { cmd } => match cmd {
+            SkillsCmd::List => {
+                let v = api.call(reqwest::Method::GET, "/v1/skills", None).await?;
+                let skills = v["skills"].as_array().cloned().unwrap_or_default();
+                if skills.is_empty() {
+                    println!("no skills published (publish one with `vctx skills publish <name> --from skill.md`)");
+                }
+                for s in skills {
+                    println!(
+                        "{:20} {}  [{}]",
+                        s["name"].as_str().unwrap_or("?"),
+                        s["description"].as_str().unwrap_or(""),
+                        s["path"].as_str().unwrap_or("?"),
+                    );
+                }
+            }
+            SkillsCmd::Get { name } => {
+                let v = api
+                    .call(reqwest::Method::GET, &format!("/v1/skills/{}", urlenc(&name)), None)
+                    .await?;
+                print!("{}", v["content"].as_str().unwrap_or(""));
+            }
+            SkillsCmd::Publish { name, from } => {
+                let content = match from.as_str() {
+                    "-" => {
+                        use std::io::Read;
+                        let mut s = String::new();
+                        std::io::stdin().read_to_string(&mut s)?;
+                        s
+                    }
+                    f => std::fs::read_to_string(f)?,
+                };
+                let v = api
+                    .call(reqwest::Method::POST, "/v1/skills", Some(json!({ "name": name, "content": content })))
+                    .await?;
+                report_write(&v);
+            }
+        },
+        Cmd::Context { path } => {
+            let v = api
+                .call(reqwest::Method::GET, &format!("/v1/context?path={}", urlenc(&path)), None)
+                .await?;
+            let ctx = v["context"].as_str().unwrap_or("");
+            if ctx.trim().is_empty() {
+                println!("(no .context.md guidance for {path})");
+            } else {
+                println!("{ctx}");
+            }
+        }
         Cmd::Reindex => {
             let v = api.call(reqwest::Method::POST, "/v1/admin/reindex", None).await?;
             println!("reindexed {} files", v["reindexedFiles"].as_i64().unwrap_or(0));

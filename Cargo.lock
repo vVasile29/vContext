@@ -4319,12 +4319,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "vctx-connectors"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+ "vctx-core",
+]
+
+[[package]]
 name = "vctx-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "diffy",
  "serde",
+ "serde_json",
  "thiserror",
  "uuid",
 ]
@@ -4385,6 +4398,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vctx-connectors",
  "vctx-core",
  "vctx-db",
  "vctx-embed",

@@ -32,13 +32,19 @@ fn from_rank(r: i32) -> Level {
 }
 
 /// The principal's workspace baseline. Absent ⇒ Full (owner default).
-pub async fn baseline(conn: &mut PgConnection, ws: Id, key: Id) -> vctx_core::Result<Level> {
+pub async fn baseline(
+    conn: &mut PgConnection,
+    ws: Id,
+    ptype: &str,
+    key: Id,
+) -> vctx_core::Result<Level> {
     let row = sqlx::query(
         "SELECT level FROM acl WHERE workspace_id = $1 AND node_id IS NULL \
-         AND principal_type = 'api_key' AND principal_id = $2",
+         AND principal_type = $3 AND principal_id = $2",
     )
     .bind(ws)
     .bind(key)
+    .bind(ptype)
     .fetch_optional(&mut *conn)
     .await
     .map_err(e)?;
@@ -55,24 +61,26 @@ pub async fn baseline(conn: &mut PgConnection, ws: Id, key: Id) -> vctx_core::Re
 pub async fn effective(
     conn: &mut PgConnection,
     ws: Id,
+    ptype: &str,
     key: Id,
     node_id: Id,
 ) -> vctx_core::Result<Level> {
-    let base = baseline(&mut *conn, ws, key).await?;
+    let base = baseline(&mut *conn, ws, ptype, key).await?;
     if base == Level::Full {
         return Ok(Level::Full);
     }
     let row = sqlx::query(
         "WITH RECURSIVE up AS ( \
-           SELECT id, parent_id, 1 AS d FROM node WHERE id = $3 AND deleted_at IS NULL \
+           SELECT id, parent_id, 1 AS d FROM node WHERE id = $4 AND deleted_at IS NULL \
            UNION ALL \
            SELECT n.id, n.parent_id, u.d + 1 FROM node n JOIN up u ON n.id = u.parent_id WHERE u.d < 32 \
          ) \
          SELECT COALESCE(max(CASE a.level WHEN 'full' THEN 3 WHEN 'edit' THEN 2 WHEN 'read' THEN 1 ELSE 0 END), -1) AS r \
          FROM acl a \
-         WHERE a.principal_type = 'api_key' AND a.principal_id = $2 AND a.node_id IN (SELECT id FROM up)",
+         WHERE a.principal_type = $2 AND a.principal_id = $3 AND a.node_id IN (SELECT id FROM up)",
     )
     .bind(ws)
+    .bind(ptype)
     .bind(key)
     .bind(node_id)
     .fetch_one(&mut *conn)
@@ -86,13 +94,14 @@ pub async fn effective(
 pub async fn grant(
     conn: &mut PgConnection,
     ws: Id,
+    ptype: &str,
     key: Id,
     node_id: Option<Id>,
     level: Level,
 ) -> vctx_core::Result<()> {
     sqlx::query(
         "INSERT INTO acl (id, workspace_id, node_id, principal_type, principal_id, level) \
-         VALUES ($1, $2, $3, 'api_key', $4, $5) \
+         VALUES ($1, $2, $3, $6, $4, $5) \
          ON CONFLICT (principal_type, principal_id, coalesce(node_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
          DO UPDATE SET level = EXCLUDED.level",
     )
@@ -101,6 +110,7 @@ pub async fn grant(
     .bind(node_id)
     .bind(key)
     .bind(level.as_str())
+    .bind(ptype)
     .execute(&mut *conn)
     .await
     .map_err(e)?;
@@ -110,30 +120,49 @@ pub async fn grant(
 /// Remove a direct grant (baseline or a node's own row).
 pub async fn revoke(
     conn: &mut PgConnection,
+    ptype: &str,
     key: Id,
     node_id: Option<Id>,
 ) -> vctx_core::Result<bool> {
     let res = sqlx::query(
-        "DELETE FROM acl WHERE principal_type = 'api_key' AND principal_id = $1 \
+        "DELETE FROM acl WHERE principal_type = $3 AND principal_id = $1 \
          AND node_id IS NOT DISTINCT FROM $2",
     )
     .bind(key)
     .bind(node_id)
+    .bind(ptype)
     .execute(&mut *conn)
     .await
     .map_err(e)?;
     Ok(res.rows_affected() > 0)
 }
 
+/// Remove every ACL row for a principal (used when a source is deleted).
+pub async fn revoke_all(conn: &mut PgConnection, ptype: &str, key: Id) -> vctx_core::Result<u64> {
+    let res = sqlx::query("DELETE FROM acl WHERE principal_type = $1 AND principal_id = $2")
+        .bind(ptype)
+        .bind(key)
+        .execute(&mut *conn)
+        .await
+        .map_err(e)?;
+    Ok(res.rows_affected())
+}
+
 /// True if the key has any node-scoped grant (the baseline row does not
 /// count — a `none` baseline with no grants sees nothing at all).
-pub async fn has_grants(conn: &mut PgConnection, ws: Id, key: Id) -> vctx_core::Result<bool> {
+pub async fn has_grants(
+    conn: &mut PgConnection,
+    ws: Id,
+    ptype: &str,
+    key: Id,
+) -> vctx_core::Result<bool> {
     let row = sqlx::query(
         "SELECT EXISTS (SELECT 1 FROM acl WHERE workspace_id = $1 AND node_id IS NOT NULL \
-         AND principal_type = 'api_key' AND principal_id = $2) AS hit",
+         AND principal_type = $3 AND principal_id = $2) AS hit",
     )
     .bind(ws)
     .bind(key)
+    .bind(ptype)
     .fetch_one(&mut *conn)
     .await
     .map_err(e)?;
@@ -144,6 +173,7 @@ pub async fn has_grants(conn: &mut PgConnection, ws: Id, key: Id) -> vctx_core::
 pub async fn list_grants(
     conn: &mut PgConnection,
     ws: Id,
+    ptype: &str,
     key: Id,
 ) -> vctx_core::Result<Vec<(String, String)>> {
     let rows = sqlx::query(
@@ -156,11 +186,12 @@ pub async fn list_grants(
              SELECT c.id, d.path || '/' || c.name, d.depth + 1 FROM node c JOIN down d ON c.parent_id = d.id WHERE c.deleted_at IS NULL AND d.depth < 32 \
            ) SELECT id, path FROM down \
          ) p ON p.id = a.node_id \
-         WHERE a.workspace_id = $1 AND a.principal_type = 'api_key' AND a.principal_id = $2 \
+         WHERE a.workspace_id = $1 AND a.principal_type = $3 AND a.principal_id = $2 \
          ORDER BY path",
     )
     .bind(ws)
     .bind(key)
+    .bind(ptype)
     .fetch_all(&mut *conn)
     .await
     .map_err(e)?;

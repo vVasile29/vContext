@@ -450,3 +450,132 @@ pub async fn reindex(
     let files = services(&state).reindex(&principal).await?;
     Ok(Json(json!({ "reindexedFiles": files })))
 }
+
+// ------------------------------------------------------------------ sources
+
+/// GET /v1/connectors — which connector names `POST /v1/sources` accepts.
+pub async fn list_connectors(State(state): State<Arc<AppState>>) -> ApiResult<serde_json::Value> {
+    Ok(Json(json!({ "connectors": state.engine.registry().names() })))
+}
+
+/// POST /v1/sources — register a continuous-update source. The config is
+/// validated by the connector before anything is persisted.
+pub async fn create_source(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<CreateSourceReq>,
+) -> ApiResult<vctx_db::sources::Source> {
+    let connector = state.engine.registry().get(&req.connector).ok_or(ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: format!(
+            "unknown connector `{}` (available: {})",
+            req.connector,
+            state.engine.registry().names().join(", ")
+        ),
+        details: None,
+    })?;
+    connector.validate(&req.config).map_err(|e| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: e.to_string(),
+        details: None,
+    })?;
+    let src = services(&state)
+        .create_source(
+            &principal,
+            &req.name,
+            &req.connector,
+            &req.config,
+            &req.target_path,
+            req.mode.as_deref().unwrap_or("mirror"),
+            req.schedule_secs.unwrap_or(300),
+        )
+        .await?;
+    Ok(Json(src))
+}
+
+pub async fn list_sources(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<Vec<vctx_db::sources::Source>> {
+    Ok(Json(services(&state).list_sources(&principal).await?))
+}
+
+pub async fn delete_source(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    services(&state).delete_source(&principal, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// POST /v1/sources/{id}/sync — run now (the run executes as the source's
+/// own scoped principal, not as the caller).
+pub async fn sync_source(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<serde_json::Value> {
+    let src = services(&state).get_source(&principal, id).await?;
+    let report = state
+        .engine
+        .run_source(&src)
+        .await
+        .map_err(|msg| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "sync_failed",
+            message: msg,
+            details: None,
+        })?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+// ------------------------------------------------------------------- skills
+
+/// GET /v1/skills — every `/.skills/*.md` with parsed frontmatter.
+pub async fn list_skills(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let skills = services(&state).list_skills(&principal).await?;
+    let items: Vec<_> = skills
+        .into_iter()
+        .map(|(path, m)| json!({ "path": path, "name": m.name, "description": m.description }))
+        .collect();
+    Ok(Json(json!({ "skills": items })))
+}
+
+pub async fn get_skill(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(name): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let content = services(&state).get_skill(&principal, &name).await?;
+    Ok(Json(json!({ "name": name, "content": content })))
+}
+
+/// POST /v1/skills — publish (create/replace) a skill file.
+pub async fn publish_skill(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<PublishSkillReq>,
+) -> ApiResult<vctx_db::services::WriteOutcome> {
+    Ok(Json(services(&state).publish_skill(&principal, &req.name, &req.content).await?))
+}
+
+/// GET /v1/context?path=... — the `.context.md` chain for a path.
+#[derive(serde::Deserialize)]
+pub struct ContextQuery {
+    pub path: String,
+}
+
+pub async fn folder_context(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Query(q): Query<ContextQuery>,
+) -> ApiResult<serde_json::Value> {
+    let context = services(&state).folder_context(&principal, &q.path).await?;
+    Ok(Json(json!({ "path": q.path, "context": context })))
+}

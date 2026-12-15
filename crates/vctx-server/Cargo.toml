@@ -16,6 +16,7 @@ vctx-core.workspace = true
 vctx-db.workspace = true
 vctx-embed.workspace = true
 vctx-mcp.workspace = true
+vctx-connectors.workspace = true
 rmcp = { version = "3", default-features = false, features = [
     "server",
     "macros",
