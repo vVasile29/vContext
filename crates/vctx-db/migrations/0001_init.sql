@@ -121,18 +121,17 @@ CREATE TABLE embedding_generation (
 CREATE UNIQUE INDEX generation_one_active
     ON embedding_generation (workspace_id) WHERE status = 'active';
 
--- POC pins dims to the default embedder (256). Swapping to a model with a
--- different width is a schema migration creating the sibling table, per
--- DESIGN.md §6.3; swapping models *within* 256 dims needs no migration.
+-- Width-free vector storage: the schema must not couple to any model
+-- (that was the whole point of generations). pgvector allows a `vector`
+-- column without a dimension; HNSW/IVFFlat need a fixed width, so create a
+-- per-generation index migration once the deployment's model and corpus
+-- size justify it. POC search is exact-scan.
 CREATE TABLE passage_embedding (
     generation_id uuid NOT NULL REFERENCES embedding_generation(id) ON DELETE CASCADE,
     passage_id    bigint NOT NULL REFERENCES passage(id) ON DELETE CASCADE,
-    embedding     vector(256) NOT NULL,
+    embedding     vector NOT NULL,
     PRIMARY KEY (generation_id, passage_id)
 );
-
-CREATE INDEX passage_embedding_hnsw
-    ON passage_embedding USING hnsw (embedding vector_cosine_ops);
 
 -- Auditability: every retrieval leaves a row (who, what, how many, how slow).
 CREATE TABLE retrieval_log (

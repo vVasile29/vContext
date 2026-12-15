@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 vctx-core.workspace = true
 vctx-db.workspace = true
+vctx-embed.workspace = true
 tokio.workspace = true
 axum.workspace = true
 tower-http.workspace = true

@@ -44,7 +44,8 @@ vctx changes accept <id>
 | Stale writes three-way merged; conflicts → 409 + marked text + `conflicted` change, live never touched | ✅ |
 | Hybrid search (FTS + pgvector, RRF fusion), keyword, vector, regex | ✅ |
 | Markdown-aware chunking (heading trails, fences never split) | ✅ |
-| Embedding generations — model swap = reindex + pointer flip, vectors never mix | ✅ (schema + lifecycle; POC ships a deterministic hash embedder) |
+| **Real semantic search** — fastembed (in-process ONNX) provider: e5/BGE-M3/BGE families via `VCTX_EMBEDDER`, multilingual queries work | ✅ |
+| Embedding generations — model swap auto-retires the old generation (no mixed vectors ever); `vctx reindex` rebuilds, ledger keeps provenance | ✅ live-verified: e5-small → bge-small swap + reindex |
 | Retrieval audit log | ✅ |
 | API keys (hashed, one-shot reveal, multi-key) | ✅ |
 | MCP interface | 🔜 next — the REST surface is complete; MCP is a thin adapter |
@@ -60,6 +61,27 @@ protection intercepts into review; stale bases merge. Every vector belongs
 to an **embedding generation** (`provider/model/dims`); search only ever
 queries the active one, so replacing the embedding model is a config value
 and a reindex — never a schema fight.
+
+## Embeddings
+
+`VCTX_EMBEDDER` selects the provider — the *only* config surface:
+
+| Value | What | Dims |
+|---|---|---|
+| `hash` (default) | deterministic hashed BoW, zero deps, lexical-quality — for tests/CI | 256 |
+| `bge-m3` | BAAI/bge-m3, multilingual, 8K context | 1024 |
+| `e5-small` / `e5-base` | intfloat multilingual-e5 (query/passage prefixes handled) | 384 / 768 |
+| `bge-small` | BAAI/bge-small-en-v1.5 | 384 |
+
+Models run **in-process** via `fastembed` (ONNX Runtime), auto-downloaded
+from HuggingFace on first boot — no embedding service to operate.
+
+Changing `VCTX_EMBEDDER` is safe by construction: the server detects the
+signature mismatch, retires the old generation, activates a fresh one, and
+warns until you run `vctx reindex`. Missing search results during the window
+are recoverable; mixed vector spaces are corruption — so mixing is made
+impossible at the storage layer (every vector row is bound to its
+generation; queries never cross generations).
 
 ## Development
 

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/vctx-core",
     "crates/vctx-db",
+    "crates/vctx-embed",
     "crates/vctx-server",
     "crates/vctx-cli",
 ]
@@ -38,7 +39,6 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 # domain
 diffy = "0.4"
-regex = "1"
 # crypto for api keys
 sha2 = "0.10"
 hex = "0.4"
@@ -58,6 +58,7 @@ reqwest = { version = "0.12", default-features = false, features = [
 # workspace-internal
 vctx-core = { path = "crates/vctx-core" }
 vctx-db = { path = "crates/vctx-db" }
+vctx-embed = { path = "crates/vctx-embed" }
 
 [profile.release]
 lto = "thin"

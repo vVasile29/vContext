@@ -1,0 +1,13 @@
+[package]
+name = "vctx-embed"
+description = "vContext embedding runners: fastembed (ONNX, in-process) behind the core Embedder trait."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vctx-core.workspace = true
+fastembed = "7"
+thiserror.workspace = true

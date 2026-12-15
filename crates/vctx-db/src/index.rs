@@ -16,31 +16,70 @@ use vctx_core::{Error, Id};
 
 use crate::err::e;
 
-/// Return the active generation id for the workspace, creating it from the
-/// embedder's signature if none exists yet.
+/// Return the generation id matching the *current embedder's signature*,
+/// creating it if needed.
+///
+/// Swap semantics (POC-grade of the DESIGN §6.3 protocol): if the active
+/// generation was produced by a different provider/model/width, it is
+/// retired and the new one activated **before any write** — mixed vector
+/// spaces are impossible. The index is then stale (missing old files) until
+/// `vctx reindex` sweeps the corpus into the new generation: missing
+/// results are recoverable, mixed vectors are corruption. A production
+/// upgrade builds the new generation fully *before* flipping; the schema
+/// already supports both.
 pub async fn active_generation(
     conn: &mut PgConnection,
     ws: Id,
     embedder: &dyn Embedder,
 ) -> vctx_core::Result<Id> {
     let info = embedder.info();
-    let existing: Option<Id> = sqlx::query(
-        "SELECT id FROM embedding_generation WHERE workspace_id = $1 AND status = 'active'",
+    let existing: Option<(Id, String, String, i32)> = sqlx::query(
+        "SELECT id, provider, model, dims FROM embedding_generation WHERE workspace_id = $1 AND status = 'active'",
     )
     .bind(ws)
     .fetch_optional(&mut *conn)
     .await
     .map_err(e)?
-    .map(|r| r.try_get::<Id, _>("id").unwrap_or_default());
+    .map(|r| {
+        (
+            r.try_get::<Id, _>("id").unwrap_or_default(),
+            r.try_get::<String, _>("provider").unwrap_or_default(),
+            r.try_get::<String, _>("model").unwrap_or_default(),
+            r.try_get::<i32, _>("dims").unwrap_or(0),
+        )
+    });
 
-    if let Some(id) = existing {
-        return Ok(id);
+    if let Some((id, provider, model, dims)) = existing {
+        if provider == info.provider && model == info.model && dims as usize == info.dims {
+            return Ok(id);
+        }
+        // Embedder changed: retire old, activate new, scream about reindex.
+        let fresh = create_generation(&mut *conn, ws, &info).await?;
+        activate_generation(&mut *conn, ws, fresh).await?;
+        tracing::warn!(
+            old = %format!("{provider}/{model}/{dims}"),
+            new = %format!("{}/{}/{}", info.provider, info.model, info.dims),
+            "embedder changed: generation swapped — run `vctx reindex` to rebuild search"
+        );
+        return Ok(fresh);
     }
 
+    let fresh = create_generation(&mut *conn, ws, &info).await?;
+    activate_generation(&mut *conn, ws, fresh).await?;
+    Ok(fresh)
+}
+
+/// Create a generation in `building` state. Activation retires whatever was
+/// active — the one-active partial-unique index guarantees exactly one.
+async fn create_generation(
+    conn: &mut PgConnection,
+    ws: Id,
+    info: &vctx_core::embed::EmbedderInfo,
+) -> vctx_core::Result<Id> {
     let id = vctx_core::new_id();
     sqlx::query(
         "INSERT INTO embedding_generation (id, workspace_id, provider, model, dims, status) \
-         VALUES ($1, $2, $3, $4, $5, 'active')",
+         VALUES ($1, $2, $3, $4, $5, 'building')",
     )
     .bind(id)
     .bind(ws)
@@ -52,6 +91,22 @@ pub async fn active_generation(
     .map_err(e)?;
     tracing::info!(generation = %id, provider = info.provider, model = info.model, dims = info.dims, "created embedding generation");
     Ok(id)
+}
+
+/// Make `id` the workspace's active generation; retire the previous one.
+async fn activate_generation(conn: &mut PgConnection, ws: Id, id: Id) -> vctx_core::Result<()> {
+    sqlx::query("UPDATE embedding_generation SET status = 'retired' WHERE workspace_id = $1 AND status = 'active'")
+        .bind(ws)
+        .execute(&mut *conn)
+        .await
+        .map_err(e)?;
+    sqlx::query("UPDATE embedding_generation SET status = 'active' WHERE id = $2")
+        .bind(ws)
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .map_err(e)?;
+    Ok(())
 }
 
 /// Rebuild the index for one file from its current body. Cheap enough to

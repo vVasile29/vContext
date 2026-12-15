@@ -52,7 +52,7 @@ in Rust, open source.
 | MCP | `rmcp` | stdio (local bridge) + streamable HTTP (server) |
 | Auth | `argon2`, JWT (`jsonwebtoken`), hashed API keys | |
 | LLM calls | `reqwest` behind an `LlmProvider` trait | OpenAI-compatible + Ollama first |
-| Embeddings | `Embedder` trait: **`fastembed` in-process (default)**, Ollama HTTP, OpenAI-compatible APIs | default model BGE-M3 (multilingual, 8K ctx, dense+sparse); `(provider, model, dims)` recorded per index — model switch = reindex job, never mixed vectors |
+| Embeddings | `Embedder` trait: **`fastembed` in-process** + hash (CI default); `VCTX_EMBEDDER` selects | providers recorded per index with dims — model switch = retire generation + reindex, never mixed vectors |
 | Scheduling | `tokio-cron-scheduler` + Postgres-backed job queue | sync jobs, reindex, git drain |
 | Tracing | `tracing` + `tracing-subscriber` | retrieval log is a domain table, not just telemetry |
 | API docs | `utoipa` → OpenAPI JSON | |
@@ -237,9 +237,14 @@ passage_embedding(generation_id, passage_id, embedding vector(dims),
 
 - Vectors from different models must never share an index space, so every
   vector belongs to a **generation**; search only hits the `active`
-  generation. Separate table (not a column on `passage`) because dims differ
-  per model and pgvector HNSW needs a typed fixed-width column, created
-  dynamically per generation.
+  generation.
+- **Implemented refinement:** `passage_embedding.embedding` is a width-free
+  pgvector `vector` column, so any model (any dims) writes to the same
+  table; swap = retire active → activate matching generation → reindex.
+  HNSW indexes are added per deployment once model + corpus width are
+  known (POC runs exact-scan). A production upgrade path builds the new
+  generation to completion *before* flipping (two-phase); the ledger already
+  supports it.
 - **Model swap protocol:** create generation → background `reindex` job
   re-embeds all passages → atomic flip of `active` → old generation
   `retired`, dropped after a grace period. No downtime, no mixed-vectors
@@ -405,12 +410,10 @@ and a `docker compose` smoke run.
 
 ## 12. Open questions
 
-- ~~Embedding default~~ **Resolved:** `fastembed` crate in-process (ONNX,
-  auto-downloaded models) as the default `Embedder`; BGE-M3 as the default
-  model, `all-MiniLM-L6-v2` as the lightweight option; Ollama and
-  OpenAI-compatible HTTP providers as alternative implementations. LaBSE-
-  class models are reachable via the API providers but not bundled (256-token
-  limit, superseded by multilingual-e5 / Qwen3-Embedding).
+- Embedding providers ~~TODO~~ **done**: `fastembed` in-process (BGE-M3,
+  multilingual-e5, bge families) as second `Embedder` implementor; model
+  swap auto-retires the old generation and demands a reindex — verified
+  live (e5-small → bge-small, ledger shows retired/active).
 - `pg_search` requires ParadeDB's Postgres image — acceptable for Compose,
   but document plain-Postgres fallback (FTS) for people who refuse images.
 - License: MIT vs AGPL (the reference product parity features + open source; AGPL

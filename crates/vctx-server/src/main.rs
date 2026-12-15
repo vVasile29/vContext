@@ -36,10 +36,28 @@ async fn main() -> anyhow::Result<()> {
     let db = vctx_db::Db::connect(&db_url).await?;
     vctx_db::bootstrap(&db).await?;
 
-    // The embedder is deployment config. POC default: in-process hash
-    // embedder. Swapping in fastembed/Ollama/OpenAI means constructing a
-    // different `dyn Embedder` here and nothing else.
-    let embedder = Arc::new(HashEmbedder::default());
+    // The embedder is deployment config. Swapping providers means
+    // constructing a different `dyn Embedder` here and nothing else —
+    // existing workspaces keep their generation-tagged vectors and reindex
+    // into the new generation on demand (`vctx reindex` after a model
+    // change creates/activates it via the same lifecycle code).
+    let embedder: std::sync::Arc<dyn vctx_core::embed::Embedder> = match std::env::var("VCTX_EMBEDDER")
+        .unwrap_or_else(|_| "hash".into())
+        .as_str()
+    {
+        "hash" | "" => Arc::new(HashEmbedder::default()),
+        name => match vctx_embed::spec_from_name(name) {
+            Some(spec) => {
+                tracing::info!(model = name, "loading fastembed model (downloads on first run)");
+                Arc::new(vctx_embed::FastEmbedder::new(spec)?)
+            }
+            None => {
+                tracing::warn!("unknown VCTX_EMBEDDER `{name}`; falling back to hash embedder");
+                Arc::new(HashEmbedder::default())
+            }
+        },
+    };
+    tracing::info!(provider = embedder.info().provider, model = embedder.info().model, dims = embedder.info().dims, "embedder ready");
     let state = Arc::new(AppState {
         services: Services::new(db, embedder),
     });
