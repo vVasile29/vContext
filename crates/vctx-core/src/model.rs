@@ -18,8 +18,45 @@ pub fn new_id() -> Id {
 #[derive(Debug, Clone, Serialize)]
 pub struct Principal {
     pub workspace_id: Id,
+    /// The credential's stable id — the ACL principal.
+    pub key_id: Id,
     /// Display name of the credential (API key name).
     pub actor: String,
+}
+
+/// Access levels, ordered. `none < read < edit < full`.
+///
+/// Inheritance rule (the reference product parity, by construction): the effective level
+/// is the **max** over the principal's workspace baseline and every grant
+/// on the node or any ancestor — so grants can only *widen* deeper into
+/// the tree, never narrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    None,
+    Read,
+    Edit,
+    Full,
+}
+
+impl Level {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Level::None => "none",
+            Level::Read => "read",
+            Level::Edit => "edit",
+            Level::Full => "full",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "none" => Level::None,
+            "read" => Level::Read,
+            "edit" => Level::Edit,
+            "full" => Level::Full,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

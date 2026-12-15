@@ -5,10 +5,10 @@ Versioned, access-controlled Markdown with hybrid retrieval (keyword +
 semantic), change review, and first-class API/CLI interfaces — the
 context-repository pattern rebuilt in Rust.
 
-> POC status: M0–M3 walking skeleton is **live and tested end-to-end**
+> POC status: M0–M4 walking skeleton is **live and tested end-to-end**
 > (tree, versions, change review, protection, merge-on-stale-write,
-> hybrid/keyword/regex search, retrieval audit log). See `DESIGN.md` for the
-> full architecture spec and milestone plan.
+> hybrid/keyword/regex search, retrieval audit log, per-key ACLs). See
+> `DESIGN.md` for the full architecture spec and milestone plan.
 
 ## Why
 
@@ -48,19 +48,22 @@ vctx changes accept <id>
 | Embedding generations — model swap auto-retires the old generation (no mixed vectors ever); `vctx reindex` rebuilds, ledger keeps provenance | ✅ live-verified: e5-small → bge-small swap + reindex |
 | Retrieval audit log | ✅ |
 | API keys (hashed, one-shot reveal, multi-key) | ✅ |
-| **MCP server** — `rmcp` Streamable HTTP at `/mcp` + stdio bridge (`vctx bridge`); 10 tools: search/read/write/update/propose/changes/accept/reject/ls/whoami | ✅ live-verified incl. protected-park and merge-conflict UX over the protocol |
-| Workspace ACL inheritance, connectors, git committer | DESIGN.md §4–5, later milestones |
+| **ACLs** — per-key baseline + subtree grants (`none|read|edit|full`); read-or-hide, ACL-filtered list & search in SQL, review/accept/keys need `full` | ✅ live-verified: scoped agent key sees only its subtree, writes refused outside it |
+| **MCP server** — `rmcp` Streamable HTTP at `/mcp` + stdio bridge (`vctx bridge`); 10 tools: search/read/write/update/propose/changes/accept/reject/ls/whoami | ✅ live-verified incl. protected-park and merge-conflict UX over the protocol, and ACL enforcement identical to REST |
+| Connectors, skills, git committer | DESIGN.md §4–5, later milestones |
 
 ## Architecture (one paragraph)
 
-Four crates: `vctx-core` (pure domain: ids, changes, chunking, merge, the
+Six crates: `vctx-core` (pure domain: ids, changes, chunking, merge, the
 `Embedder` trait), `vctx-db` (Postgres: tree via recursive CTEs, append-only
-versions, change pipeline, FTS + pgvector index, RRF), `vctx-server` (axum
-REST), `vctx-cli`. Every mutating write is a **change** with atomic edits;
-protection intercepts into review; stale bases merge. Every vector belongs
-to an **embedding generation** (`provider/model/dims`); search only ever
-queries the active one, so replacing the embedding model is a config value
-and a reindex — never a schema fight.
+versions, change pipeline, FTS + pgvector index, RRF), `vctx-embed`
+(fastembed ONNX runner behind the trait), `vctx-mcp` (MCP tools),
+`vctx-server` (axum REST + mounted MCP), `vctx-cli`. Every mutating write
+is a **change** with atomic edits; protection intercepts into review;
+stale bases merge. Every vector belongs to an **embedding generation**
+(`provider/model/dims`); search only ever queries the active one, so
+replacing the embedding model is a config value and a reindex — never a
+schema fight.
 
 ## Connect your AI client (MCP)
 
@@ -85,6 +88,39 @@ For desktop clients that only spawn stdio servers, use the bridge:
 Agents get the same guarantees as humans: protected folders park their
 writes for review, stale edits merge, true conflicts come back as
 model-readable diff3 markers with nothing written.
+
+## Access control
+
+Every API key is a principal. Its access is one number everywhere in the
+tree, computed as the **max** of:
+
+- a workspace **baseline** row (`none | read | edit | full`), and
+- any **grant** on the node or one of its ancestors.
+
+Rules that fall out of this design:
+
+- No ACL rows at all ⇒ `full` — the creating key is the owner, and every
+  pre-ACL deployment keeps working.
+- Grants **widen** downward; they never narrow an inherited wider access
+  (delegate a folder, and everything below it opens the same or more).
+- Reads below `read` **hide** the target (404, not 403 — no existence leak);
+  writes that lack `edit` answer 403 with the level you have.
+- Listing and search apply the filter **inside the SQL** (readable-subtree
+  CTE), so restricted keys cannot surface hidden passages even by ranking.
+- Review is governance: accepting/rejecting changes, toggling protection,
+  creating keys, and reindexing need `full`.
+
+```bash
+vctx key list                                  # ids address grants
+vctx key grant <keyId> --level none            # workspace baseline
+vctx key grant <keyId> --path guides --level read
+vctx key grant <keyId> --path guides --level edit
+vctx key access <keyId>                        # everything that key can see
+vctx key revoke <keyId> --path guides
+```
+
+Revocation is immediate — the stateless MCP design means no cached session
+outlives a revoke.
 
 ## Embeddings
 

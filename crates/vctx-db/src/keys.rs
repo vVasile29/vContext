@@ -78,20 +78,50 @@ pub async fn bootstrap_first(
 }
 
 /// Create another key for an existing workspace (authenticated route).
-pub async fn create_key<'e, E>(exec: E, ws: Id, name: &str) -> vctx_core::Result<String>
+/// Returns (key id, plaintext); the id addresses ACL grants.
+pub async fn create_key<'e, E>(exec: E, ws: Id, name: &str) -> vctx_core::Result<(Id, String)>
 where
     E: Executor<'e, Database = Postgres>,
 {
     let plaintext = generate_plaintext();
+    let key_id = vctx_core::new_id();
     sqlx::query("INSERT INTO api_key (id, workspace_id, name, key_hash) VALUES ($1, $2, $3, $4)")
-        .bind(vctx_core::new_id())
+        .bind(key_id)
         .bind(ws)
         .bind(name)
         .bind(hash_key(&plaintext))
         .execute(exec)
         .await
         .map_err(e)?;
-    Ok(plaintext)
+    Ok((key_id, plaintext))
+}
+
+/// List a workspace's keys (id, name, revoked-at). Plaintext never does.
+pub async fn list_keys<'e, E>(
+    exec: E,
+    ws: Id,
+) -> vctx_core::Result<Vec<(Id, String, Option<chrono::DateTime<chrono::Utc>>)>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let rows = sqlx::query(
+        "SELECT id, name, revoked_at FROM api_key WHERE workspace_id = $1 ORDER BY created_at",
+    )
+    .bind(ws)
+    .fetch_all(exec)
+    .await
+    .map_err(e)?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.try_get::<Id, _>("id").unwrap_or_default(),
+                r.try_get::<String, _>("name").unwrap_or_default(),
+                r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("revoked_at")
+                    .unwrap_or_default(),
+            )
+        })
+        .collect())
 }
 
 /// Resolve a plaintext key to its principal, if live.
@@ -100,7 +130,7 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     let row = sqlx::query(
-        "SELECT k.workspace_id, k.name FROM api_key k \
+        "SELECT k.id, k.workspace_id, k.name FROM api_key k \
          WHERE k.key_hash = $1 AND k.revoked_at IS NULL",
     )
     .bind(hash_key(plaintext))
@@ -110,6 +140,7 @@ where
 
     Ok(row.map(|r| Principal {
         workspace_id: r.try_get::<Id, _>("workspace_id").unwrap_or_default(),
+        key_id: r.try_get::<Id, _>("id").unwrap_or_default(),
         actor: r.try_get::<String, _>("name").unwrap_or_default(),
     }))
 }

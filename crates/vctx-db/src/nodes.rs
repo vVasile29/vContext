@@ -88,18 +88,31 @@ where
 }
 
 /// Direct children of `parent` (nil parent = workspace root), folders first.
-pub async fn list_children<'e, E>(exec: E, ws: Id, parent: Option<Id>) -> vctx_core::Result<Vec<Node>>
+/// Keys with a restricted baseline only see children inside their granted
+/// subtrees (`full` = baseline is Full, skip the filter entirely).
+pub async fn list_children<'e, E>(
+    exec: E,
+    ws: Id,
+    key: Id,
+    full: bool,
+    parent: Option<Id>,
+) -> vctx_core::Result<Vec<Node>>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let sql = format!("{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
-        WHERE n.parent_id IS NOT DISTINCT FROM $2 ORDER BY n.kind, lower(n.name)");
-    let rows = sqlx::query_as::<_, NodeRow>(&sql)
-        .bind(ws)
-        .bind(parent)
-        .fetch_all(exec)
-        .await
-        .map_err(e)?;
+    let sql = if full {
+        format!("{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+            WHERE n.parent_id IS NOT DISTINCT FROM $2 ORDER BY n.kind, lower(n.name)")
+    } else {
+        format!("{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+            WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {} ORDER BY n.kind, lower(n.name)",
+            crate::acl::READABLE_CTES, crate::acl::READABLE_PRED)
+    };
+    let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
+    if !full {
+        q = q.bind(key).bind(full);
+    }
+    let rows = q.bind(parent).fetch_all(exec).await.map_err(e)?;
     Ok(rows.into_iter().map(|r| r.into_node(ws)).collect())
 }
 

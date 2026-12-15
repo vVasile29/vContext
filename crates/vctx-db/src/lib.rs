@@ -6,11 +6,13 @@
 //! - [`index`]   — chunk → passage → embedding pipeline
 //! - [`search`]  — keyword (FTS) / vector (pgvector) / regex + RRF fusion
 //! - [`keys`]    — API keys, one-shot workspace bootstrap
+//! - [`acl`]     — per-key access levels over the tree
 //! - [`services`]— the operations the transports call; owns transactions
 //!
 //! Everything speaks in `vctx-core` types. Driver errors are mapped at the
 //! boundary ([`err`]) so `sqlx` never leaks upward.
 
+pub mod acl;
 pub mod changes;
 pub mod err;
 pub mod index;

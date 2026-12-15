@@ -13,10 +13,11 @@ use std::sync::Arc;
 use sqlx::Row;
 use vctx_core::merge::{three_way, with_path};
 use vctx_core::{
-    Change, ChangeStatus, Edit, EditKind, Error, Id, InitRequest, InitResponse, Node, NodeKind,
-    Principal, SearchHit, SearchMode,
+    Change, ChangeStatus, Edit, EditKind, Error, Id, InitRequest, InitResponse, Level, Node,
+    NodeKind, Principal, SearchHit, SearchMode,
 };
 
+use crate::acl;
 use crate::changes;
 use crate::index;
 use crate::keys;
@@ -57,6 +58,67 @@ impl Services {
         self.db.pool()
     }
 
+    // ------------------------------------------------------------------- acl
+    //
+    // Enforcement lives here, at the single seam every transport passes
+    // through — REST, MCP and CLI cannot diverge. Reads that fail the Read
+    // level *hide* the target (NotFound, no existence leak); writes that
+    // fail a required level say Forbidden.
+
+    /// Workspace baseline for the acting key (absent row ⇒ Full/owner).
+    async fn baseline(&self, p: &Principal) -> vctx_core::Result<Level> {
+        let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
+        acl::baseline(&mut *conn, p.workspace_id, p.key_id).await
+    }
+
+    /// Effective access level of the acting key on a node.
+    async fn level(&self, p: &Principal, node_id: Id) -> vctx_core::Result<Level> {
+        let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
+        acl::effective(&mut *conn, p.workspace_id, p.key_id, node_id).await
+    }
+
+    /// Require `min` on an existing node.
+    async fn require(&self, p: &Principal, node_id: Id, min: Level, path: &str) -> vctx_core::Result<()> {
+        let level = self.level(p, node_id).await?;
+        acl::guard(level, path, min)
+    }
+
+    /// Require `min` to *create* under `parent_path` (folders may not exist
+    /// yet): full/edit baseline passes anywhere; otherwise the deepest
+    /// existing ancestor must carry the level, which covers the newly
+    /// created chain below it because grants widen downward.
+    async fn require_create(&self, p: &Principal, min: Level, parent_path: &str) -> vctx_core::Result<()> {
+        let base = self.baseline(p).await?;
+        if base >= min {
+            return Ok(());
+        }
+        let shown = if parent_path.is_empty() { "/" } else { parent_path };
+        let segs = nodes::split_path(parent_path);
+        for i in (0..segs.len()).rev() {
+            let prefix = segs[..=i].join("/");
+            if let Ok(anc) = nodes::get_by_path(self.db.pool(), p.workspace_id, &prefix).await {
+                if anc.kind != NodeKind::Folder {
+                    break; // a file is in the way; the create fails later anyway
+                }
+                let level = self.level(p, anc.id).await?;
+                return acl::guard(level, &prefix, min);
+            }
+        }
+        acl::guard(base, shown, min)
+    }
+
+    /// Admin-grade gate: exact Full baseline (key creation, reindex).
+    async fn require_owner(&self, p: &Principal, what: &str) -> vctx_core::Result<()> {
+        if self.baseline(p).await? == Level::Full {
+            Ok(())
+        } else {
+            Err(Error::Forbidden(format!(
+                "`{}` requires full workspace access",
+                what
+            )))
+        }
+    }
+
     // ------------------------------------------------------------ bootstrap
 
     pub async fn init_first_workspace(&self, req: &InitRequest) -> vctx_core::Result<InitResponse> {
@@ -66,13 +128,69 @@ impl Services {
         Ok(resp)
     }
 
-    pub async fn create_api_key(&self, p: &Principal, name: &str) -> vctx_core::Result<String> {
+    pub async fn create_api_key(&self, p: &Principal, name: &str) -> vctx_core::Result<(Id, String)> {
+        self.require_owner(p, "creating API keys").await?;
         keys::create_key(self.db.pool(), p.workspace_id, name).await
+    }
+
+    // ACL management --------------------------------------------------------
+
+    /// Grant `level` on a node subtree (`node_id = None` sets the workspace
+    /// baseline). Requires Full baseline — only owners delegate access.
+    pub async fn grant_access(
+        &self,
+        p: &Principal,
+        key_id: Id,
+        node_id: Option<Id>,
+        level: Level,
+    ) -> vctx_core::Result<()> {
+        self.require_owner(p, "granting access").await?;
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        if let Some(nid) = node_id {
+            let node = nodes::get_by_id(&mut *tx, p.workspace_id, nid).await?;
+            if node.kind != NodeKind::Folder {
+                return Err(Error::Invalid("grants address folders".into()));
+            }
+        }
+        acl::grant(&mut *tx, p.workspace_id, key_id, node_id, level).await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        tracing::info!(key = %key_id, level = level.as_str(), node = ?node_id, "access granted");
+        Ok(())
+    }
+
+    /// Remove a direct grant (or the baseline row). Key reverts to owner
+    /// default when its baseline goes.
+    pub async fn revoke_access(
+        &self,
+        p: &Principal,
+        key_id: Id,
+        node_id: Option<Id>,
+    ) -> vctx_core::Result<bool> {
+        self.require_owner(p, "revoking access").await?;
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        let removed = acl::revoke(&mut *tx, key_id, node_id).await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        Ok(removed)
+    }
+
+    /// Everything a key can see: baseline + direct grants with paths.
+    pub async fn list_access(
+        &self,
+        p: &Principal,
+        key_id: Id,
+    ) -> vctx_core::Result<Vec<(String, String)>> {
+        self.require_owner(p, "listing access").await?;
+        let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
+        acl::list_grants(&mut *conn, p.workspace_id, key_id).await
     }
 
     // ------------------------------------------------------------------ tree
 
     pub async fn create_folder(&self, p: &Principal, path: &str) -> vctx_core::Result<Node> {
+        // The chain is created *below* the deepest existing ancestor.
+        let segs = nodes::split_path(path);
+        let ancestor_path = if segs.len() > 1 { segs[..segs.len() - 1].join("/") } else { String::new() };
+        self.require_create(p, Level::Edit, &ancestor_path).await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         let node = nodes::ensure_folder_chain(&mut *tx, p.workspace_id, path).await?;
         tx.commit().await.map_err(crate::err::e)?;
@@ -107,6 +225,9 @@ impl Services {
             return Err(Error::Invalid("empty file path".into()));
         };
         let parent_path = segments[..segments.len() - 1].join("/");
+
+        // Must be allowed to create inside the (possibly to-be-created) parent.
+        self.require_create(p, Level::Edit, &parent_path).await?;
 
         // Collision check on the live tree.
         let parent = if parent_path.is_empty() {
@@ -170,7 +291,7 @@ impl Services {
         if node.kind != NodeKind::File {
             return Err(Error::Invalid("target is a folder".into()));
         }
-
+        self.require(p, file_id, Level::Edit, &node.path).await?;
         let change_id = vctx_core::new_id();
         let status = if node.protected { ChangeStatus::AwaitingReviewer } else { ChangeStatus::Applied };
         changes::insert(&mut *tx, change_id, p.workspace_id, &p.actor, "", status).await?;
@@ -227,19 +348,29 @@ impl Services {
     // ---------------------------------------------------------- read / meta
 
     pub async fn get_node(&self, p: &Principal, id: Id) -> vctx_core::Result<Node> {
-        nodes::get_by_id(self.db.pool(), p.workspace_id, id).await
+        let node = nodes::get_by_id(self.db.pool(), p.workspace_id, id).await?;
+        // Too little access and the node simply is not there.
+        self.require(p, id, Level::Read, &node.path).await?;
+        Ok(node)
     }
 
     pub async fn get_node_by_path(&self, p: &Principal, path: &str) -> vctx_core::Result<Node> {
-        nodes::get_by_path(self.db.pool(), p.workspace_id, path).await
+        let node = nodes::get_by_path(self.db.pool(), p.workspace_id, path).await?;
+        self.require(p, node.id, Level::Read, &node.path).await?;
+        Ok(node)
     }
 
     pub async fn list_children(&self, p: &Principal, parent: Option<Id>) -> vctx_core::Result<Vec<Node>> {
-        nodes::list_children(self.db.pool(), p.workspace_id, parent).await
+        if let Some(pid) = parent {
+            // Reading a folder you cannot see is a NotFound.
+            self.require(p, pid, Level::Read, "folder").await?;
+        }
+        let full = self.baseline(p).await? == Level::Full;
+        nodes::list_children(self.db.pool(), p.workspace_id, p.key_id, full, parent).await
     }
 
     pub async fn get_content(&self, p: &Principal, file_id: Id) -> vctx_core::Result<(Node, String)> {
-        let node = nodes::get_by_id(self.db.pool(), p.workspace_id, file_id).await?;
+        let node = self.get_node(p, file_id).await?;
         if node.kind != NodeKind::File {
             return Err(Error::Invalid("target is a folder".into()));
         }
@@ -252,8 +383,8 @@ impl Services {
         p: &Principal,
         file_id: Id,
     ) -> vctx_core::Result<Vec<(i32, String, chrono::DateTime<chrono::Utc>)>> {
-        // verify visibility first
-        nodes::get_by_id(self.db.pool(), p.workspace_id, file_id).await?;
+        // verify visibility first (hides files the key may not read)
+        self.get_node(p, file_id).await?;
         let rows = sqlx::query(
             "SELECT version, sha256, created_at FROM file_content WHERE node_id = $1 ORDER BY version DESC",
         )
@@ -294,7 +425,11 @@ impl Services {
             ));
         }
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        nodes::get_by_id(&mut *tx, p.workspace_id, id).await?; // visibility + existence
+        let node = nodes::get_by_id(&mut *tx, p.workspace_id, id).await?; // visibility + existence
+
+        // Protecting is governance: Full. Renaming/moving: Edit here…
+        let min = if protected.is_some() { Level::Full } else { Level::Edit };
+        self.require(p, id, min, &node.path).await?;
 
         if let Some(new_name) = name {
             nodes::rename(&mut *tx, id, new_name).await?;
@@ -307,6 +442,12 @@ impl Services {
                 if parent.kind != NodeKind::Folder {
                     return Err(Error::Invalid("new parent is not a folder".into()));
                 }
+                // …and Edit at the destination, or the subtree escapes its grant.
+                self.require(p, np, Level::Edit, &parent.path).await?;
+            } else {
+                // Moving to the workspace root leaves the granted subtree unless
+                // the baseline itself allows writing at root.
+                self.require_create(p, Level::Edit, "").await?;
             }
             nodes::set_parent(&mut *tx, id, new_parent).await?;
         } else if let Some(flag) = protected {
@@ -321,6 +462,7 @@ impl Services {
     pub async fn delete(&self, p: &Principal, id: Id, recursive: bool) -> vctx_core::Result<()> {
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         let node = nodes::get_by_id(&mut *tx, p.workspace_id, id).await?;
+        self.require(p, id, Level::Edit, &node.path).await?;
         if node.protected {
             return Err(Error::Conflict("file or folder is protected".into()));
         }
@@ -345,6 +487,58 @@ impl Services {
 
     // --------------------------------------------------------------- changes
 
+    /// Gate a batch of edits: create needs `min` on the (deepest existing)
+    /// parent; replace/delete need `min` on the target itself.
+    async fn gate_edits(&self, p: &Principal, edits: &[EditInput], min: Level) -> vctx_core::Result<()> {
+        for e in edits {
+            match e.kind {
+                EditKind::Create => {
+                    let segs = nodes::split_path(e.target_path.trim_matches('/'));
+                    let parent = if segs.len() > 1 { segs[..segs.len() - 1].join("/") } else { String::new() };
+                    self.require_create(p, min, &parent).await?;
+                }
+                EditKind::Replace | EditKind::Delete => {
+                    let node = match e.node_id {
+                        Some(id) => nodes::get_by_id(self.db.pool(), p.workspace_id, id).await?,
+                        None => nodes::get_by_path(self.db.pool(), p.workspace_id, &e.target_path).await?,
+                    };
+                    self.require(p, node.id, min, &node.path).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Same gate for stored edits (accept path): create edits carry no node
+    /// id yet, so their parent subtree carries the check.
+    async fn gate_stored_edits(&self, p: &Principal, edits: &[Edit], min: Level) -> vctx_core::Result<()> {
+        let inputs: Vec<EditInput> = edits
+            .iter()
+            .map(|e| EditInput {
+                kind: e.kind,
+                target_path: e.target_path.clone(),
+                node_id: e.node_id,
+                base_version: e.base_version,
+                proposed_body: e.proposed_body.clone(),
+            })
+            .collect();
+        self.gate_edits(p, &inputs, min).await
+    }
+
+    /// A key with baseline `none` and no grants sees no workspace-level
+    /// review history at all.
+    async fn require_review_visible(&self, p: &Principal) -> vctx_core::Result<()> {
+        if self.baseline(p).await? >= Level::Read {
+            return Ok(());
+        }
+        let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
+        if acl::has_grants(&mut *conn, p.workspace_id, p.key_id).await? {
+            Ok(())
+        } else {
+            Err(Error::Forbidden("no access to this workspace".into()))
+        }
+    }
+
     pub async fn propose_change(
         &self,
         p: &Principal,
@@ -354,6 +548,8 @@ impl Services {
         if edits.is_empty() {
             return Err(Error::Invalid("a change needs at least one edit".into()));
         }
+        // Proposing is a write: Edit on every target, checked up front.
+        self.gate_edits(p, &edits, Level::Edit).await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         let change_id = vctx_core::new_id();
         changes::insert(&mut *tx, change_id, p.workspace_id, &p.actor, note, ChangeStatus::AwaitingReviewer)
@@ -377,10 +573,12 @@ impl Services {
     }
 
     pub async fn list_changes(&self, p: &Principal, status: Option<ChangeStatus>) -> vctx_core::Result<Vec<Change>> {
+        self.require_review_visible(p).await?;
         changes::list(self.db.pool(), p.workspace_id, status).await
     }
 
     pub async fn get_change(&self, p: &Principal, id: Id) -> vctx_core::Result<(Change, Vec<Edit>)> {
+        self.require_review_visible(p).await?;
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
         changes::get_with_edits(&mut *conn, p.workspace_id, id).await
     }
@@ -400,6 +598,8 @@ impl Services {
                 )))
             }
         }
+        // Accepting applies content: Full on every target.
+        self.gate_stored_edits(p, &edits, Level::Full).await?;
         for edit in &edits {
             if let Err(err) = apply_edit(&mut tx, p.workspace_id, self.embedder(), edit).await {
                 drop(tx);
@@ -420,7 +620,7 @@ impl Services {
 
     pub async fn reject_change(&self, p: &Principal, id: Id, reason: Option<&str>) -> vctx_core::Result<Change> {
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
+        let (change, edits) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
         match change.status {
             ChangeStatus::AwaitingReviewer | ChangeStatus::Conflicted => {}
             other => {
@@ -430,6 +630,7 @@ impl Services {
                 )))
             }
         }
+        self.gate_stored_edits(p, &edits, Level::Full).await?;
         changes::set_status(&mut *tx, id, ChangeStatus::Rejected, reason).await?;
         let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
@@ -451,6 +652,7 @@ impl Services {
     }
 
     pub async fn reindex(&self, p: &Principal) -> vctx_core::Result<u64> {
+        self.require_owner(p, "reindexing").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         let n = index::reindex_workspace(&mut *tx, p.workspace_id, self.embedder()).await?;
         tx.commit().await.map_err(crate::err::e)?;

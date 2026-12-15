@@ -77,7 +77,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/changes/{id}/accept", post(api::accept_change))
         .route("/v1/changes/{id}/reject", post(api::reject_change))
         .route("/v1/search", post(api::search))
-        .route("/v1/keys", post(api::create_key))
+        .route("/v1/keys", get(api::list_keys).post(api::create_key))
+        .route("/v1/acls", get(api::list_access).put(api::grant).delete(api::revoke))
         .route("/v1/admin/reindex", post(api::reindex))
         // everything under /v1 (except admin/init below) needs a valid key
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_api_key));

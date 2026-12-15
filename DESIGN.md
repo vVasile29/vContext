@@ -389,7 +389,13 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ---
 
-## 11. Build order (milestones)
+## 11. Build order (milestones) — status
+
+**Done (POC): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅** — REST + CLI + MCP server +
+stdio bridge + per-key ACLs (POC scope: api-key principals, baseline +
+subtree grants; users/groups ride the same `Principal` shape later).
+Live-verified matrix in README. Remaining: M5 connectors + skills,
+M6 polish, in the order below.
 
 1. **M0 skeleton** — workspace, server boots, migrations, `node` CRUD + tree,
    JWT auth, `ls/cat/put` via REST+CLI. *(walking skeleton)*

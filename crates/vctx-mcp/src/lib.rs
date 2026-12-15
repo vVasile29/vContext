@@ -11,18 +11,20 @@
 //! stateless (no session pinning), so every request carries its own
 //! principal and revocation is immediate.
 
+#[allow(deprecated)]
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerInfo},
-    schemars, tool, tool_handler, tool_router, ErrorData, ServerHandler,
+    schemars, tool, tool_handler, ErrorData, ServerHandler,
 };
+use rmcp::tool_router;
 use serde::Deserialize;
 use vctx_core::Principal;
 use vctx_db::services::{EditInput, Services, WriteOutcome};
 
-/// Set by the server's auth middleware around each request. The tool-server
-/// factory reads it to bind the session's principal to the key that
-/// authenticated.
+// Set by the server's auth middleware around each request. The tool-server
+// factory reads it to bind the session's principal to the key that
+// authenticated.
 tokio::task_local! {
     pub static CURRENT_PRINCIPAL: Principal;
 }
@@ -56,6 +58,7 @@ fn fail_err(err: vctx_core::Error) -> ErrorData {
 }
 
 /// A CLI-friendly target: stable id or repository path.
+#[allow(dead_code)]
 fn looks_like_id(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok()
 }
@@ -449,6 +452,7 @@ pub struct ChangeFilter {
         folders route all writes through human review — that is intentional."
 )]
 impl ServerHandler for VctxMcp {
+    #[allow(deprecated)]
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.instructions = Some(

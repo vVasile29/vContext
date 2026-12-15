@@ -79,6 +79,25 @@ pub struct CreateKeyReq {
     pub name: String,
 }
 
+/// Grant a level (`none|read|edit|full`) on a folder subtree; omitting the
+/// path sets the key's workspace baseline.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantReq {
+    pub key_id: Uuid,
+    #[serde(default)]
+    pub path: Option<String>,
+    pub level: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevokeReq {
+    pub key_id: Uuid,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
 /// Free-form JSON body fallback so accept with empty body works.
 #[allow(dead_code)]
 pub type EmptyBody = Option<Value>;

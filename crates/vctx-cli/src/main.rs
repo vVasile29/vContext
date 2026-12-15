@@ -84,10 +84,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ChangesCmd,
     },
-    /// Create an additional API key
+    /// Manage API keys and their access levels
     Key {
-        #[arg(long)]
-        name: String,
+        #[command(subcommand)]
+        cmd: KeyCmd,
     },
     /// Rebuild the search index for all files
     Reindex,
@@ -117,6 +117,37 @@ enum ChangesCmd {
         id: Uuid,
         #[arg(long, default_value = "rejected via CLI")]
         reason: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyCmd {
+    /// Create an additional API key (owner access required)
+    Add {
+        name: String,
+    },
+    /// List keys: ids address grants, plaintext is never shown again
+    List,
+    /// Grant a key access to a folder subtree; --workspace sets its baseline
+    Grant {
+        /// Key id (see `vctx key list`)
+        key_id: Uuid,
+        /// Folder path the grant applies to (and everything below)
+        #[arg(long)]
+        path: Option<String>,
+        /// none | read | edit | full
+        #[arg(long)]
+        level: String,
+    },
+    /// Remove a folder grant; omit --path to remove the baseline row
+    Revoke {
+        key_id: Uuid,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Show everything a key can see (baseline + grants)
+    Access {
+        key_id: Uuid,
     },
 }
 
@@ -382,10 +413,67 @@ async fn main() -> Result<()> {
                 println!("change {} → {}", short(&id.to_string()), v["status"].as_str().unwrap_or("?"));
             }
         },
-        Cmd::Key { name } => {
-            let v = api.call(reqwest::Method::POST, "/v1/keys", Some(json!({ "name": name }))).await?;
-            println!("new key: {}  (shown once)", v["key"].as_str().unwrap_or("?"));
-        }
+        Cmd::Key { cmd } => match cmd {
+            KeyCmd::Add { name } => {
+                let v = api.call(reqwest::Method::POST, "/v1/keys", Some(json!({ "name": name }))).await?;
+                println!("new key: {}  (shown once)", v["key"].as_str().unwrap_or("?"));
+                println!("its id:  {}  (needed for `vctx key grant`)", v["id"].as_str().unwrap_or("?"));
+            }
+            KeyCmd::List => {
+                let v = api.call(reqwest::Method::GET, "/v1/keys", None).await?;
+                for k in v["keys"].as_array().cloned().unwrap_or_default() {
+                    let me = if k["current"].as_bool().unwrap_or(false) { " ← you" } else { "" };
+                    let revoked = if k["revokedAt"].is_null() { "" } else { " [revoked]" };
+                    println!(
+                        "{}  {:16}{}{}",
+                        k["id"].as_str().unwrap_or("?"),
+                        k["name"].as_str().unwrap_or("?"),
+                        revoked,
+                        me
+                    );
+                }
+            }
+            KeyCmd::Grant { key_id, path, level } => {
+                let mut body = json!({ "keyId": key_id, "level": level });
+                if let Some(p) = &path {
+                    body["path"] = json!(p);
+                }
+                let v = api.call(reqwest::Method::PUT, "/v1/acls", Some(body)).await?;
+                println!(
+                    "granted {} on {} to key {}",
+                    v["level"].as_str().unwrap_or("?"),
+                    v["path"].as_str().unwrap_or("?"),
+                    short(&key_id.to_string())
+                );
+            }
+            KeyCmd::Revoke { key_id, path } => {
+                let mut body = json!({ "keyId": key_id });
+                if let Some(p) = &path {
+                    body["path"] = json!(p);
+                }
+                let v = api.call(reqwest::Method::DELETE, "/v1/acls", Some(body)).await?;
+                println!(
+                    "{}",
+                    if v["removed"].as_bool().unwrap_or(false) { "grant removed" } else { "no such grant" }
+                );
+            }
+            KeyCmd::Access { key_id } => {
+                let v = api
+                    .call(
+                        reqwest::Method::GET,
+                        &format!("/v1/acls?keyId={key_id}"),
+                        None,
+                    )
+                    .await?;
+                let grants = v["grants"].as_array().cloned().unwrap_or_default();
+                if grants.is_empty() {
+                    println!("key {} has no ACL rows — full workspace access (owner default)", short(&key_id.to_string()));
+                }
+                for g in grants {
+                    println!("{:16}  {}", g["level"].as_str().unwrap_or("?"), g["path"].as_str().unwrap_or("?"));
+                }
+            }
+        },
         Cmd::Reindex => {
             let v = api.call(reqwest::Method::POST, "/v1/admin/reindex", None).await?;
             println!("reindexed {} files", v["reindexedFiles"].as_i64().unwrap_or(0));
@@ -412,7 +500,7 @@ async fn bridge(api: &Api) -> Result<()> {
         if line.is_empty() {
             continue;
         }
-        let mut resp = http
+        let resp = http
             .post(&url)
             .bearer_auth(&key)
             .header("content-type", "application/json")

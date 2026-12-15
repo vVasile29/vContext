@@ -359,8 +359,88 @@ pub async fn create_key(
     principal: Authed,
     Json(req): Json<CreateKeyReq>,
 ) -> ApiResult<serde_json::Value> {
-    let key = services(&state).create_api_key(&principal, &req.name).await?;
-    Ok(Json(json!({ "name": req.name, "key": key, "shownOnce": true })))
+    let (id, key) = services(&state).create_api_key(&principal, &req.name).await?;
+    Ok(Json(json!({ "id": id, "name": req.name, "key": key, "shownOnce": true })))
+}
+
+/// GET /v1/keys — id + name of every key (needed to address grants).
+pub async fn list_keys(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let rows = vctx_db::keys::list_keys(services(&state).db_pool(), principal.workspace_id).await?;
+    let items: Vec<_> = rows
+        .into_iter()
+        .map(|(id, name, revoked_at)| {
+            json!({ "id": id, "name": name, "revokedAt": revoked_at, "current": id == principal.key_id })
+        })
+        .collect();
+    Ok(Json(json!({ "keys": items })))
+}
+
+// ---------------------------------------------------------------------- acl
+
+fn parse_level(s: &str) -> Result<vctx_core::Level, ApiError> {
+    vctx_core::Level::parse(s).ok_or(ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: "level must be none|read|edit|full".into(),
+        details: None,
+    })
+}
+
+/// PUT /v1/acls — grant on a folder subtree, or the workspace baseline when
+/// `path` is omitted.
+pub async fn grant(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<GrantReq>,
+) -> ApiResult<serde_json::Value> {
+    let level = parse_level(&req.level)?;
+    let node_id = match req.path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
+        Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?.id),
+        None => None,
+    };
+    services(&state).grant_access(&principal, req.key_id, node_id, level).await?;
+    Ok(Json(json!({
+        "keyId": req.key_id,
+        "path": req.path.unwrap_or_else(|| "(workspace)".into()),
+        "level": level.as_str(),
+    })))
+}
+
+/// DELETE /v1/acls — remove a direct grant or the baseline row.
+pub async fn revoke(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<RevokeReq>,
+) -> ApiResult<serde_json::Value> {
+    let node_id = match req.path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
+        Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?.id),
+        None => None,
+    };
+    let removed = services(&state).revoke_access(&principal, req.key_id, node_id).await?;
+    Ok(Json(json!({ "removed": removed })))
+}
+
+/// GET /v1/acls?keyId=... — everything one key can see.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessQuery {
+    pub key_id: Uuid,
+}
+
+pub async fn list_access(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Query(q): Query<AccessQuery>,
+) -> ApiResult<serde_json::Value> {
+    let grants = services(&state).list_access(&principal, q.key_id).await?;
+    let items: Vec<_> = grants
+        .into_iter()
+        .map(|(path, level)| json!({ "path": path, "level": level }))
+        .collect();
+    Ok(Json(json!({ "grants": items })))
 }
 
 pub async fn reindex(

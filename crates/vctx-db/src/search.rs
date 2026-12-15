@@ -37,13 +37,19 @@ pub async fn search(
     let started = Instant::now();
     let fetch_limit = (req.limit * 2).max(20) as i64;
 
+    // Full-baseline keys skip the readable-subtree filter entirely.
+    let full = {
+        let mut conn = db.pool().acquire().await.map_err(e)?;
+        crate::acl::baseline(&mut *conn, principal.workspace_id, principal.key_id).await?
+    } == vctx_core::Level::Full;
+
     let hits = match req.mode {
-        SearchMode::Keyword => keyword(db, principal, req, fetch_limit).await?,
-        SearchMode::Vector => vector(db, principal, req, embedder, fetch_limit).await?,
-        SearchMode::Regex => regex(db, principal, req).await?,
+        SearchMode::Keyword => keyword(db, principal, req, fetch_limit, full).await?,
+        SearchMode::Vector => vector(db, principal, req, embedder, fetch_limit, full).await?,
+        SearchMode::Regex => regex(db, principal, req, full).await?,
         SearchMode::Hybrid => {
-            let kw = keyword(db, principal, req, fetch_limit).await?;
-            let vec = vector(db, principal, req, embedder, fetch_limit).await?;
+            let kw = keyword(db, principal, req, fetch_limit, full).await?;
+            let vec = vector(db, principal, req, embedder, fetch_limit, full).await?;
             fuse_rrf(&kw, &vec, req.limit)
         }
     };
@@ -71,6 +77,9 @@ fn scope_clause(scope: Option<&str>) -> String {
 
 #[derive(sqlx::FromRow)]
 struct HitRow {
+    // Carried by the query for symmetry with future dedupe work; hits key
+    // on (file, heading, text) instead.
+    #[allow(dead_code)]
     passage_id: i64,
     file_id: Id,
     path: String,
@@ -91,27 +100,58 @@ impl HitRow {
     }
 }
 
+/// ACL SQL pieces per restriction state: extra CTEs, a predicate, and the
+/// first free placeholder (restricted keys consume `$2` key / `$3` full).
+fn acl_pieces(full: bool) -> (String, String, u8) {
+    if full {
+        (String::new(), String::new(), 2)
+    } else {
+        (
+            crate::acl::READABLE_CTES.to_string(),
+            format!("AND {}", crate::acl::READABLE_PRED),
+            4,
+        )
+    }
+}
+
+/// Bind the fixed prefix: ws, then key+full for restricted keys.
+fn bind_acl<'a>(
+    q: sqlx::query::QueryAs<'a, sqlx::Postgres, HitRow, sqlx::postgres::PgArguments>,
+    principal: &Principal,
+    full: bool,
+) -> sqlx::query::QueryAs<'a, sqlx::Postgres, HitRow, sqlx::postgres::PgArguments> {
+    let q = q.bind(principal.workspace_id);
+    if full {
+        q
+    } else {
+        q.bind(principal.key_id).bind(full)
+    }
+}
+
 async fn keyword(
     db: &Db,
     principal: &Principal,
     req: &SearchRequest<'_>,
     limit: i64,
+    full: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
+    let (cte, pred, base) = acl_pieces(full);
+    let (qp, lp) = (format!("${base}"), format!("${}", base + 1));
     let sql = format!(
-        "{HITS_SELECT} \
+        "{HITS_SELECT}{cte} \
          SELECT pa.id AS passage_id, n.id AS file_id, p.path, pa.heading_trail, pa.text, \
-                ts_rank(to_tsvector('english', pa.text), plainto_tsquery('english', $2))::float8 AS score \
+                ts_rank(to_tsvector('english', pa.text), plainto_tsquery('english', {qp}))::float8 AS score \
          FROM passage pa \
          JOIN node n ON n.id = pa.node_id \
          JOIN paths p ON p.id = n.id \
          WHERE n.workspace_id = $1 AND n.deleted_at IS NULL \
-           AND to_tsvector('english', pa.text) @@ plainto_tsquery('english', $2) \
+           AND to_tsvector('english', pa.text) @@ plainto_tsquery('english', {qp}) \
+           {pred} \
            {} \
-         ORDER BY score DESC LIMIT $3",
+         ORDER BY score DESC LIMIT {lp}",
         scope_clause(req.scope)
     );
-    let rows = sqlx::query_as::<_, HitRow>(&sql)
-        .bind(principal.workspace_id)
+    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, full)
         .bind(req.query)
         .bind(limit)
         .fetch_all(db.pool())
@@ -126,6 +166,7 @@ async fn vector(
     req: &SearchRequest<'_>,
     embedder: &dyn Embedder,
     limit: i64,
+    full: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
     let mut conn = db.pool().acquire().await.map_err(e)?;
     let gen = active_generation(&mut *conn, principal.workspace_id, embedder).await?;
@@ -133,21 +174,27 @@ async fn vector(
     let qv = embedder.embed_query(req.query)?;
     let literal = to_pgvector_literal(&qv);
 
+    let (cte, pred, base) = acl_pieces(full);
+    let (gp, vp, lp) = (
+        format!("${base}"),
+        format!("${}", base + 1),
+        format!("${}", base + 2),
+    );
     let sql = format!(
-        "{HITS_SELECT} \
+        "{HITS_SELECT}{cte} \
          SELECT pa.id AS passage_id, n.id AS file_id, p.path, pa.heading_trail, pa.text, \
-                1 - (pe.embedding <=> $3::vector) AS score \
+                1 - (pe.embedding <=> {vp}::vector) AS score \
          FROM passage_embedding pe \
          JOIN passage pa ON pa.id = pe.passage_id \
          JOIN node n ON n.id = pa.node_id \
          JOIN paths p ON p.id = n.id \
-         WHERE pe.generation_id = $2 AND n.workspace_id = $1 AND n.deleted_at IS NULL \
+         WHERE pe.generation_id = {gp} AND n.workspace_id = $1 AND n.deleted_at IS NULL \
+           {pred} \
            {} \
-         ORDER BY pe.embedding <=> $3::vector LIMIT $4",
+         ORDER BY pe.embedding <=> {vp}::vector LIMIT {lp}",
         scope_clause(req.scope)
     );
-    let rows = sqlx::query_as::<_, HitRow>(&sql)
-        .bind(principal.workspace_id)
+    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, full)
         .bind(gen)
         .bind(&literal)
         .bind(limit)
@@ -157,23 +204,30 @@ async fn vector(
     Ok(rows.into_iter().map(HitRow::into_hit).collect())
 }
 
-async fn regex(db: &Db, principal: &Principal, req: &SearchRequest<'_>) -> vctx_core::Result<Vec<SearchHit>> {
+async fn regex(
+    db: &Db,
+    principal: &Principal,
+    req: &SearchRequest<'_>,
+    full: bool,
+) -> vctx_core::Result<Vec<SearchHit>> {
     // Postgres POSIX regex via `~`. ReDoS-safe engine on our side is a
     // non-issue (Rust regex never used here); syntax errors map to 400.
+    let (cte, pred, base) = acl_pieces(full);
+    let (qp, lp) = (format!("${base}"), format!("${}", base + 1));
     let sql = format!(
-        "{HITS_SELECT} \
+        "{HITS_SELECT}{cte} \
          SELECT pa.id AS passage_id, n.id AS file_id, p.path, pa.heading_trail, pa.text, \
                 1.0::float8 AS score \
          FROM passage pa \
          JOIN node n ON n.id = pa.node_id \
          JOIN paths p ON p.id = n.id \
-         WHERE n.workspace_id = $1 AND n.deleted_at IS NULL AND pa.text ~ $2 \
+         WHERE n.workspace_id = $1 AND n.deleted_at IS NULL AND pa.text ~ {qp} \
+           {pred} \
            {} \
-         ORDER BY n.id, pa.ord LIMIT $3",
+         ORDER BY n.id, pa.ord LIMIT {lp}",
         scope_clause(req.scope)
     );
-    let rows = sqlx::query_as::<_, HitRow>(&sql)
-        .bind(principal.workspace_id)
+    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, full)
         .bind(req.query)
         .bind(req.limit.max(1) as i64)
         .fetch_all(db.pool())
