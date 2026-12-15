@@ -1,0 +1,409 @@
+//! vctx — the vContext CLI. One binary, REST client to any vContext server.
+//!
+//! Config: `--server` / `--key` flags or `VCTX_SERVER` / `VCTX_KEY` env.
+
+use anyhow::{anyhow, Context, Result};
+use clap::{Parser, Subcommand};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(name = "vctx", version, about = "vContext — a context repository for humans and agents")]
+struct Cli {
+    /// Server base URL, e.g. http://localhost:8080
+    #[arg(long, env = "VCTX_SERVER", default_value = "http://localhost:8080", global = true)]
+    server: String,
+    /// API key (vctx_live_...)
+    #[arg(long, env = "VCTX_KEY", global = true)]
+    key: Option<String>,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// One-shot bootstrap: create the first workspace + API key
+    Init {
+        #[arg(long, default_value = "default")]
+        workspace: String,
+        #[arg(long, default_value = "cli")]
+        key_name: String,
+    },
+    /// List the tree (default: root)
+    Ls {
+        path: Option<String>,
+    },
+    /// Print a file's markdown
+    Cat {
+        target: String,
+    },
+    /// Create or replace a file. `--from -` reads stdin.
+    Put {
+        path: String,
+        #[arg(long)]
+        from: Option<String>,
+        /// Replace an existing file (PUT content) instead of create.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Create a folder (parents created as needed)
+    Mkdir {
+        path: String,
+    },
+    /// Delete a file or (with -r) a folder subtree
+    Rm {
+        target: String,
+        #[arg(short, long)]
+        recursive: bool,
+    },
+    /// Protect / unprotect a node (changes then require review)
+    Protect {
+        target: String,
+        #[arg(long)]
+        off: bool,
+    },
+    /// Show version history of a file
+    History {
+        target: String,
+    },
+    /// Hybrid search (modes: hybrid|keyword|vector|regex)
+    Search {
+        query: String,
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Manage changes
+    Changes {
+        #[command(subcommand)]
+        cmd: ChangesCmd,
+    },
+    /// Create an additional API key
+    Key {
+        #[arg(long)]
+        name: String,
+    },
+    /// Rebuild the search index for all files
+    Reindex,
+}
+
+#[derive(Subcommand)]
+enum ChangesCmd {
+    /// List recent changes
+    List {
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show a change and its edits
+    Show {
+        id: Uuid,
+    },
+    /// Accept a change (applies all edits atomically)
+    Accept {
+        id: Uuid,
+    },
+    /// Reject a change
+    Reject {
+        id: Uuid,
+        #[arg(long, default_value = "rejected via CLI")]
+        reason: String,
+    },
+}
+
+struct Api {
+    http: Client,
+    base: String,
+    key: Option<String>,
+}
+
+impl Api {
+    fn new(base: &str, key: Option<String>) -> Self {
+        Self {
+            http: Client::builder().timeout(Duration::from_secs(30)).build().unwrap(),
+            base: base.trim_end_matches('/').to_string(),
+            key,
+        }
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        let mut r = self.http.request(method, format!("{}{}", self.base, path));
+        if let Some(k) = &self.key {
+            r = r.bearer_auth(k);
+        }
+        Ok(r)
+    }
+
+    async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let mut r = self.req(method, path)?;
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let resp = r.send().await.context("request failed — is the server up?")?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let pretty = serde_json::from_str::<Value>(&text)
+                .map(|v| v["error"]["message"].as_str().unwrap_or(&text).to_string())
+                .unwrap_or_else(|_| text.clone());
+            return Err(anyhow!("HTTP {status}: {pretty}"));
+        }
+        if text.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// Resolve a CLI target (path or uuid) to a node.
+    async fn resolve(&self, target: &str) -> Result<Value> {
+        if let Ok(id) = Uuid::parse_str(target) {
+            return self.call(reqwest::Method::GET, &format!("/v1/nodes/{id}"), None).await;
+        }
+        self.call(
+            reqwest::Method::GET,
+            &format!("/v1/resolve?path={}", urlenc(target)),
+            None,
+        )
+        .await
+    }
+}
+
+fn urlenc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                String::from(b as char)
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn short(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+fn print_tree(v: &Value) {
+    let path = v["path"].as_str().unwrap_or("");
+    println!("/{}", path);
+    if let Some(children) = v["children"].as_array() {
+        for c in children {
+            let kind = if c["kind"] == "folder" { "d" } else { "-" };
+            let prot = if c["protected"].as_bool().unwrap_or(false) { "*" } else { " " };
+            println!("  {kind}{prot} {:>8}  {}", c["version"].as_i64().unwrap_or(0), c["name"].as_str().unwrap_or("?"));
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let api = Api::new(&cli.server, cli.key.clone());
+
+    match cli.cmd {
+        Cmd::Init { workspace, key_name } => {
+            let v = api
+                .call(
+                    reqwest::Method::POST,
+                    "/v1/admin/init",
+                    Some(json!({ "workspace": workspace, "keyName": key_name })),
+                )
+                .await?;
+            println!("workspace id : {}", v["workspaceId"].as_str().unwrap_or("?"));
+            println!("key name     : {}", v["keyName"].as_str().unwrap_or("?"));
+            println!("API key      : {}  (shown once — store it now)", v["plaintextKey"].as_str().unwrap_or("?"));
+        }
+        Cmd::Ls { path } => {
+            let q = path.map(|p| format!("?path={}", urlenc(&p))).unwrap_or_default();
+            let v = api.call(reqwest::Method::GET, &format!("/v1/tree{q}"), None).await?;
+            print_tree(&v);
+        }
+        Cmd::Cat { target } => {
+            let node = api.resolve(&target).await?;
+            let id = node["id"].as_str().context("no id")?;
+            let v = api.call(reqwest::Method::GET, &format!("/v1/files/{id}"), None).await?;
+            print!("{}", v["content"].as_str().unwrap_or(""));
+        }
+        Cmd::Put { path, from, replace } => {
+            let content = match from.as_deref() {
+                Some("-") => {
+                    use std::io::Read;
+                    let mut s = String::new();
+                    std::io::stdin().read_to_string(&mut s)?;
+                    s
+                }
+                Some(f) => std::fs::read_to_string(f)?,
+                None => String::new(),
+            };
+            if replace {
+                let node = api.resolve(&path).await?;
+                let id = node["id"].as_str().context("no id")?;
+                let base = node["version"].as_i64().unwrap_or(0) as i32;
+                let v = api
+                    .call(
+                        reqwest::Method::PUT,
+                        &format!("/v1/files/{id}/content"),
+                        Some(json!({ "body": content, "baseVersion": base })),
+                    )
+                    .await?;
+                report_write(&v);
+            } else {
+                let v = api
+                    .call(
+                        reqwest::Method::POST,
+                        "/v1/files",
+                        Some(json!({ "path": path, "content": content })),
+                    )
+                    .await?;
+                report_write(
+                    &json!({ "outcome": if v["node"].is_null() { "pendingReview" } else { "applied" },
+                             "change": v["change"], "node": v["node"] }),
+                );
+            }
+        }
+        Cmd::Mkdir { path } => {
+            let v = api.call(reqwest::Method::POST, "/v1/folders", Some(json!({ "path": path }))).await?;
+            println!("folder {} created ({})", v["path"].as_str().unwrap_or("?"), short(v["id"].as_str().unwrap_or("")));
+        }
+        Cmd::Rm { target, recursive } => {
+            let node = api.resolve(&target).await?;
+            let id = node["id"].as_str().context("no id")?;
+            api.call(
+                reqwest::Method::DELETE,
+                &format!("/v1/files/{id}?recursive={recursive}"),
+                None,
+            )
+            .await?;
+            println!("deleted {target}");
+        }
+        Cmd::Protect { target, off } => {
+            let node = api.resolve(&target).await?;
+            let id = node["id"].as_str().context("no id")?;
+            api.call(
+                reqwest::Method::PATCH,
+                &format!("/v1/files/{id}"),
+                Some(json!({ "protected": !off })),
+            )
+            .await?;
+            println!("{} {}", target, if off { "unprotected" } else { "protected — changes now require review" });
+        }
+        Cmd::History { target } => {
+            let node = api.resolve(&target).await?;
+            let id = node["id"].as_str().context("no id")?;
+            let v = api.call(reqwest::Method::GET, &format!("/v1/files/{id}/history"), None).await?;
+            if let Some(vs) = v["versions"].as_array() {
+                for ver in vs {
+                    println!(
+                        "v{:<4} {}  {}",
+                        ver["version"].as_i64().unwrap_or(0),
+                        &ver["sha256"].as_str().unwrap_or("")[..12],
+                        ver["createdAt"].as_str().unwrap_or("?")
+                    );
+                }
+            }
+        }
+        Cmd::Search { query, mode, scope, limit } => {
+            let mut body = json!({ "mode": mode, "query": query, "limit": limit });
+            if let Some(s) = scope {
+                body["scope"] = json!(s);
+            }
+            let v = api.call(reqwest::Method::POST, "/v1/search", Some(body)).await?;
+            let results = v["results"].as_array().cloned().unwrap_or_default();
+            if results.is_empty() {
+                println!("no results");
+            }
+            for (i, h) in results.iter().enumerate() {
+                let text = h["text"].as_str().unwrap_or("");
+                let snip: String = text.chars().take(100).collect::<String>().replace('\n', " ");
+                println!(
+                    "{:>2}. [{}] {}  ({:.4})",
+                    i + 1,
+                    short(h["fileId"].as_str().unwrap_or("")),
+                    h["path"].as_str().unwrap_or("?"),
+                    h["score"].as_f64().unwrap_or(0.0)
+                );
+                if !h["headingTrail"].as_str().unwrap_or("").is_empty() {
+                    println!("     § {}", h["headingTrail"].as_str().unwrap());
+                }
+                println!("     {snip}…");
+            }
+        }
+        Cmd::Changes { cmd } => match cmd {
+            ChangesCmd::List { status } => {
+                let q = status.map(|s| format!("?status={s}")).unwrap_or_default();
+                let v = api.call(reqwest::Method::GET, &format!("/v1/changes{q}"), None).await?;
+                for c in v.as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "{}  {:17} {:8}  {}",
+                        short(c["id"].as_str().unwrap_or("")),
+                        c["status"].as_str().unwrap_or("?"),
+                        c["author"].as_str().unwrap_or("?"),
+                        c["note"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            ChangesCmd::Show { id } => {
+                let v = api.call(reqwest::Method::GET, &format!("/v1/changes/{id}"), None).await?;
+                let c = &v["change"];
+                println!("change   : {}", c["id"].as_str().unwrap_or("?"));
+                println!("status   : {}", c["status"].as_str().unwrap_or("?"));
+                println!("author   : {}", c["author"].as_str().unwrap_or("?"));
+                println!("note     : {}", c["note"].as_str().unwrap_or(""));
+                if let Some(edits) = v["edits"].as_array() {
+                    println!("edits    :");
+                    for e in edits {
+                        let kind = e["kind"].as_str().unwrap_or("?");
+                        let path = e["targetPath"].as_str().unwrap_or("?");
+                        println!("  - {kind} {path}");
+                    }
+                }
+            }
+            ChangesCmd::Accept { id } => {
+                let v = api.call(reqwest::Method::POST, &format!("/v1/changes/{id}/accept"), Some(json!({}))).await?;
+                println!("change {} → {}", short(&id.to_string()), v["status"].as_str().unwrap_or("?"));
+            }
+            ChangesCmd::Reject { id, reason } => {
+                let v = api
+                    .call(
+                        reqwest::Method::POST,
+                        &format!("/v1/changes/{id}/reject"),
+                        Some(json!({ "reason": reason })),
+                    )
+                    .await?;
+                println!("change {} → {}", short(&id.to_string()), v["status"].as_str().unwrap_or("?"));
+            }
+        },
+        Cmd::Key { name } => {
+            let v = api.call(reqwest::Method::POST, "/v1/keys", Some(json!({ "name": name }))).await?;
+            println!("new key: {}  (shown once)", v["key"].as_str().unwrap_or("?"));
+        }
+        Cmd::Reindex => {
+            let v = api.call(reqwest::Method::POST, "/v1/admin/reindex", None).await?;
+            println!("reindexed {} files", v["reindexedFiles"].as_i64().unwrap_or(0));
+        }
+    }
+    Ok(())
+}
+
+fn report_write(v: &Value) {
+    match v["outcome"].as_str() {
+        Some("pendingReview") => println!(
+            "protected target — change {} is awaiting review",
+            short(v["change"]["id"].as_str().unwrap_or("?"))
+        ),
+        _ => {
+            let node = &v["node"];
+            println!(
+                "applied v{} of {} (change {})",
+                node["version"].as_i64().unwrap_or(0),
+                node["path"].as_str().unwrap_or("?"),
+                short(v["change"]["id"].as_str().unwrap_or("?"))
+            );
+        }
+    }
+}

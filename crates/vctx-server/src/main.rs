@@ -1,0 +1,77 @@
+//! vContext server.
+
+mod api;
+mod auth;
+mod dto;
+
+use std::sync::Arc;
+
+use axum::{
+    middleware,
+    routing::{get, post},
+    Router,
+};
+use tower_http::trace::TraceLayer;
+use vctx_core::embed::HashEmbedder;
+use vctx_db::services::Services;
+
+pub struct AppState {
+    pub services: Services,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,vctx=info,vctx_db=info,vctx_server=info".into()),
+        )
+        .init();
+
+    let db_url = std::env::var("VCTX_DB_URL")
+        .unwrap_or_else(|_| "postgres://vctx:vctx@localhost:5432/vcontext".into());
+    let addr = std::env::var("VCTX_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+
+    let db = vctx_db::Db::connect(&db_url).await?;
+    vctx_db::bootstrap(&db).await?;
+
+    // The embedder is deployment config. POC default: in-process hash
+    // embedder. Swapping in fastembed/Ollama/OpenAI means constructing a
+    // different `dyn Embedder` here and nothing else.
+    let embedder = Arc::new(HashEmbedder::default());
+    let state = Arc::new(AppState {
+        services: Services::new(db, embedder),
+    });
+
+    let api = Router::new()
+        .route("/v1/tree", get(api::tree))
+        .route("/v1/resolve", get(api::resolve))
+        .route("/v1/nodes/{id}", get(api::get_node))
+        .route("/v1/folders", post(api::create_folder))
+        .route("/v1/files", post(api::create_file))
+        .route("/v1/files/{id}", get(api::get_file).patch(api::update_file).delete(api::delete_node))
+        .route("/v1/files/{id}/content", axum::routing::put(api::put_content))
+        .route("/v1/files/{id}/history", get(api::history))
+        .route("/v1/changes", post(api::propose_change).get(api::list_changes))
+        .route("/v1/changes/{id}", get(api::get_change))
+        .route("/v1/changes/{id}/accept", post(api::accept_change))
+        .route("/v1/changes/{id}/reject", post(api::reject_change))
+        .route("/v1/search", post(api::search))
+        .route("/v1/keys", post(api::create_key))
+        .route("/v1/admin/reindex", post(api::reindex))
+        // everything under /v1 (except admin/init below) needs a valid key
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_api_key));
+
+    let app = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/admin/init", post(api::init))
+        .merge(api)
+        .with_state(state)
+        .layer(TraceLayer::new_for_http());
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    tracing::info!("vContext listening on http://{addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

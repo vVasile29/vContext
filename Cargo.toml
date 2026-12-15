@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vctx-core",
+    "crates/vctx-db",
+    "crates/vctx-server",
+    "crates/vctx-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/vava0000/vcontext"
+rust-version = "1.85"
+
+[workspace.dependencies]
+# async + web
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["trace"] }
+# serde
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# persistence
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "json",
+    "derive",
+    "migrate",
+    "macros",
+] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+# domain
+diffy = "0.4"
+regex = "1"
+# crypto for api keys
+sha2 = "0.10"
+hex = "0.4"
+# errors + logging
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dotenvy = "0.15"
+# cli client
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls",
+] }
+
+# workspace-internal
+vctx-core = { path = "crates/vctx-core" }
+vctx-db = { path = "crates/vctx-db" }
+
+[profile.release]
+lto = "thin"

@@ -1,0 +1,418 @@
+# vContext — Architecture Specification
+
+An open-source, self-hosted **context repository** for humans and AI agents:
+a versioned, access-controlled store of Markdown files with hybrid (keyword +
+semantic) retrieval, change review, continuous source sync, and first-class
+MCP / REST / CLI interfaces.
+
+Feature parity target: the reference product.ai (see `the-vendor-docs.example/`), rebuilt
+in Rust, open source.
+
+---
+
+## 1. Product shape
+
+- **Self-hosted multi-tenant server.** A workspace is the tenant unit (the reference product
+  calls it a workspace; we keep the term). One deployment hosts many
+  workspaces, many members, many API keys.
+- **Markdown is the content format.** Every file is UTF-8 Markdown.
+  Metadata (frontmatter, protection flags, ACLs) is server-side, not baked
+  into the files, so files stay portable.
+- **Git is the canonical archive.** Each workspace has a real git repository
+  holding the accepted state of every file, one commit per accepted change.
+  Humans can clone it read-only; agents use MCP/REST.
+- **Postgres is the write path.** All live state, indexes, ACLs, queues, and
+  logs are in Postgres (with `pgvector` and `pg_search`). Git is written by a
+  single committer per workspace.
+
+### Non-goals for v1
+
+- Web UI (CLI + MCP only; the API is complete, a UI can come later).
+- Proprietary-style "agent autonomously rewrites context" quality — we ship
+  pluggable prompts against user-configured models instead.
+- Connectors beyond: filesystem, git repo, website crawler. The connector
+  trait is the deliverable; specific SaaS connectors are community-backlog.
+
+---
+
+## 2. Tech stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Language | Rust (edition 2024) | single static binary |
+| Async runtime | `tokio` | |
+| HTTP | `axum` + `tower` + `tower-http` | REST + MCP-over-HTTP + SSE |
+| DB | PostgreSQL 16+ | single database |
+| DB access | `sqlx` | compile-time checked queries, migrations |
+| Vectors | `pgvector` | HNSW index; `VectorStore` trait so Qdrant stays possible |
+| Keyword search | ParadeDB `pg_search` (BM25) | fallback: Postgres FTS + `tantivy` sidecar behind the same trait |
+| Regex | `regex` crate | RE2 semantics: linear time, no ReDoS |
+| Git | `git2` (libgit2) | one committer task per workspace |
+| Diff / merge | `similar`, `diffy` | three-way merge for change reviews |
+| MCP | `rmcp` | stdio (local bridge) + streamable HTTP (server) |
+| Auth | `argon2`, JWT (`jsonwebtoken`), hashed API keys | |
+| LLM calls | `reqwest` behind an `LlmProvider` trait | OpenAI-compatible + Ollama first |
+| Embeddings | `Embedder` trait: **`fastembed` in-process (default)**, Ollama HTTP, OpenAI-compatible APIs | default model BGE-M3 (multilingual, 8K ctx, dense+sparse); `(provider, model, dims)` recorded per index — model switch = reindex job, never mixed vectors |
+| Scheduling | `tokio-cron-scheduler` + Postgres-backed job queue | sync jobs, reindex, git drain |
+| Tracing | `tracing` + `tracing-subscriber` | retrieval log is a domain table, not just telemetry |
+| API docs | `utoipa` → OpenAPI JSON | |
+| CLI | `clap` | |
+| Ops | Docker Compose: `vcontext` + `paradedb/postgres` + `ollama` | |
+
+---
+
+## 3. Crate layout (Cargo workspace)
+
+```
+vcontext/
+├── crates/
+│   ├── vctx-core/          # domain: ids, tree, files, changes, reviews, ACL rules
+│   ├── vctx-db/            # sqlx repositories, migrations, queries
+│   ├── vctx-index/         # chunking, BM25 + vector + regex search, fusion
+│   ├── vctx-git/           # per-workspace git committer + importer
+│   ├── vctx-auth/          # users, roles, API keys, JWT, ACL evaluation
+│   ├── vctx-connectors/    # Connector trait + builtin connectors
+│   ├── vctx-agent/         # LLM plumbing: query expansion, sync-merge prompts
+│   ├── vctx-api/           # axum router: REST endpoints (library crate)
+│   ├── vctx-mcp/           # rmcp server: MCP tools (library crate)
+│   └── vctx-server/          # bin: the server binary (wires everything)
+├── crates/vctx-cli/          # bin: CLI, talks to server over REST
+├── migrations/               # sqlx migrations
+├── docs/
+└── docker-compose.yml
+```
+
+Dependency direction: `core` ← everything; `api`/`mcp` are thin adapters over
+services defined in `core`; nothing imports `api`.
+
+---
+
+## 4. Domain model
+
+### 4.1 Identifiers
+
+- Every file/folder has a **stable `id` (UUIDv7)** that never changes across
+  rename or move. Paths are resolved views, not identities — mirrors the reference product:
+  clients may cache ids forever; paths may move under them.
+- `WorkspaceId`, `UserId`, `ApiKeyId`, `GroupId`, `ChangeId`, `EditId`.
+
+### 4.2 Core tables
+
+```
+workspace(id, name, created_at, settings jsonb)
+member(id, workspace_id, user_id, role)                -- owner|admin|member
+group(id, workspace_id, name);  group_member(group_id, user_id)
+
+node(id, workspace_id, kind file|folder, name,
+     parent_id NULL, protected bool, created_at, updated_at,
+     deleted_at NULL)                                    -- the tree; path = walk parents
+file_content(node_id, version int, body text, sha256)     -- full text per version
+
+change(id, workspace_id, author(principal), status,
+       base_note, created_at, decided_at, reason)
+  status: proposed → awaiting_reviewer | applied | rejected | conflicted
+edit(id, change_id, node_id NULL for new files, target_path,
+    base_version, proposed_body, kind create|replace|delete)
+
+acl(id, workspace_id, scope workspace|node, node_id NULL,
+    principal_type user|group|api_key|everyone, principal_id,
+    level none|read|edit|full)
+
+api_key(id, workspace_id, name, key_hash, mode inherit|manual,
+        owner_user_id, expires_at, revoked_at)
+
+retrieval_log(id, workspace_id, principal, query, mode,
+              results jsonb, took_ms, created_at)
+job(id, kind sync|reindex|git_commit, workspace_id, run_at, status, payload)
+source(id, workspace_id, connector, config jsonb, target_node_id,
+       schedule, enabled)
+skill(id, workspace_id, name, node_id, version, published)
+```
+
+### 4.3 Versions and changes
+
+- A **write** never mutates in place: it creates a `change` with one or more
+  `edit`s (the reference product parity: one change can touch many files atomically).
+- Unprotected + author has edit rights → change is applied immediately
+  (auto-review), still recorded.
+- **Protected** files/folders (flag inherited from parent folders) → change
+  stops in `awaiting_reviewer`.
+- Apply = optimistic concurrency: each edit carries `base_version`; on apply,
+  if the live version moved, attempt **three-way merge** (`diffy`); clean
+  merge applies, conflict moves the change to `conflicted` for explicit
+  resolution. `resolve` accepts exactly the chosen subset of edits
+  atomically — same contract as the reference product's Resolve API.
+- Version history per file = `file_content` rows + git history (both expose
+  diffs).
+
+### 4.4 Access control (the reference product's exact semantics)
+
+Levels: `none < read < edit < full`.
+
+Evaluation for principal P on node N:
+1. workspace baseline from P's role (owner: full everywhere; admin: full on
+   sources, configurable default on content; member: workspace default grant)
+2. every ancestor folder's ACL for P / P's groups / everyone
+3. N's own ACL
+→ **highest level wins. Access can widen deeper in the tree, never narrow.**
+
+- API keys: `mode=inherit` mirrors owner's grants dynamically; `mode=manual`
+  holds direct grants, capped at read/edit unless inheriting.
+- Existence does not leak: unreadable nodes return not-found, and list
+  endpoints filter invisibles **after** paging (cursor pagination is over the
+  raw tree; `hasMore` is authoritative, a short page ≠ end — the reference product parity).
+- Connectors write as their own principal; their output lands in normal ACL
+  scope (documented footgun: restricted source may write to readable folder).
+
+---
+
+## 5. Storage: Postgres ⇄ Git
+
+**Write path (hot):** API/MCP → `change` applied → `node`/`file_content` +
+index rows updated in one Postgres transaction → enqueue `git_commit` job.
+
+**Git committer (per workspace, single task):**
+- Workspace repo lives at `$DATA/workspaces/<id>.git` (bare) + a working tree.
+- Drains applied changes in order → one commit per change, message references
+  `Change-Id`, author from principal. File path = resolved node path.
+- This is the only writer of the repo ⇒ no lock contention, no push conflicts.
+
+**Import path (human commits via `git push` / clone-edit-pull):**
+- A `git_import` job diffs new commits; each external commit is admitted as a
+  `change` from a `git:<committer>` principal and flows through the same
+  review/protection/merge pipeline. Protection rules therefore also guard
+  against direct pushes.
+- Rename detection (`git2` similarity) maps external paths back to stable
+  node ids.
+
+**Read path:** always Postgres (fast, ACL-filtered). Git is the audit archive
+and human interchange, not the serving store.
+
+---
+
+## 6. Retrieval
+
+### 6.1 Indexing pipeline
+
+1. On content apply: file → chunker.
+2. **Chunking is Markdown-aware:** split at heading boundaries (h1–h6),
+   target ~200–800 tokens, never split a code block or table; each passage
+   carries `heading_trail` (e.g. `Deploy → Kubernetes → Rollbacks`) as search
+   context.
+3. Each passage row: `passage(id, node_id, ord, text, heading_trail,
+   tokens, embedding vector(dims))`.
+4. Embedder runs async via `reindex` jobs (write stays fast; search briefly
+   lags by sub-second — acceptable; embedder failure degrades to
+   keyword-only, flagged in health).
+
+### 6.2 Search modes (mirrors the reference product API)
+
+- `hybrid`: BM25 (`pg_search`) + cosine over `pgvector`, fused with **RRF**
+  (reciprocal rank fusion, k=60). Optional **query expansion**: one small
+  LLM call rewrites the query into 2–4 variants (off for regex, on by
+  default for hybrid, per-key toggle).
+- `keyword`: BM25 only.
+- `vector`: embeddings only.
+- `regex`: RE2 pattern over passage text, no expansion, no relevance rank.
+- Every mode returns either **passages** (matched snippets) or **distinct
+  files with full live text** — mode parameter, same shape as the reference product.
+- ACL filter is applied inside the SQL (vector + BM25 queries carry the
+  readable-node predicate), never post-hoc in Rust.
+- Every search/read writes a `retrieval_log` row (principal, query, result
+  ids, latency).
+
+### 6.3 Pluggable embeddings (hot-swappable, decided late)
+
+The concrete model is a deployment/config choice, not a compile-time
+commitment — but the replaceability machinery is built into the schema from
+day one:
+
+```sql
+embedding_generation(id, workspace_id, provider, model, dims,
+                     query_instruction, normalize bool,
+                     status building|active|retired, created_at)
+passage_embedding(generation_id, passage_id, embedding vector(dims),
+                  PRIMARY KEY (generation_id, passage_id))
+```
+
+- Vectors from different models must never share an index space, so every
+  vector belongs to a **generation**; search only hits the `active`
+  generation. Separate table (not a column on `passage`) because dims differ
+  per model and pgvector HNSW needs a typed fixed-width column, created
+  dynamically per generation.
+- **Model swap protocol:** create generation → background `reindex` job
+  re-embeds all passages → atomic flip of `active` → old generation
+  `retired`, dropped after a grace period. No downtime, no mixed-vectors
+  window, failure mid-way leaves the old generation serving.
+- Trait distinguishes document vs query embedding (instruction-aware models
+  like Qwen3-Embedding and e5-prefix models prefix queries only):
+
+```rust
+trait Embedder: Send + Sync {
+    fn embed_documents(&self, texts: &[String]) -> impl Future<Output = Result<Vec<DenseVec>>>;
+    fn embed_query(&self, text: &str) -> impl Future<Output = Result<DenseVec>>;
+    fn info(&self) -> EmbedderInfo; // provider, model, dims, normalize
+}
+```
+
+- Default runner: `fastembed` in-process; default model BGE-M3. Both are
+  overridable in `vcontext.toml` per deployment, and per-workspace overrides
+  are allowed (each workspace has its own active generation).
+
+### 6.4 Scaling escape hatch
+
+`VectorStore` and `KeywordIndex` traits in `vctx-index`; implementations
+`PgVector` / `PgSearch` now, `Qdrant` / `Tantivy` later without touching
+domain code.
+
+---
+
+## 7. Interfaces
+
+### 7.1 REST API (axum, `/v1`)
+
+Mirrors the reference product's public API contract (cursor pagination, idempotency keys on
+POST, single-selector update rule — exactly one of `name`/`parentId`/
+`protected`, else reject):
+
+```
+POST   /v1/files                      create (not upsert; conflict on existing)
+GET    /v1/files?path=|parent_id=     list (cursor)
+GET    /v1/files/{id}                 metadata + full text
+PATCH  /v1/files/{id}                 rename | move | protect (exactly one)
+DELETE /v1/files/{id}                 refused if protected
+PUT    /v1/files/{id}/content         replace; requires baseChangeId; merge or 409
+POST   /v1/folders[...]               analogous folder endpoints
+GET    /v1/changes?status=            list; POST /v1/changes {edits:[...]} propose
+GET    /v1/changes/{id}  /edits
+POST   /v1/changes/{id}/accept|reject|resolve
+POST   /v1/search        {mode, query|pattern, scope, expand}
+GET    /v1/retrieval-logs
+GET    /v1/skills  /v1/sources  /v1/acls ...
+```
+
+Auth: `Authorization: Bearer <jwt>` for users, `x-api-key` for keys.
+
+### 7.2 MCP server (rmcp)
+
+Mounted at `/mcp` (streamable HTTP) on the same server. Tools:
+
+```
+search_context(query, mode, scope?, limit)     # the RAG entrypoint
+read_file(path_or_id)                          # full markdown
+list_directory(path)                           # tree view
+write_file(path, content, base_change_id?)     # becomes a change
+propose_change(edits, note)                    # explicit proposal
+list_changes(status?)   accept_change(id)   reject_change(id, reason)
+search_regex(pattern, scope?)
+whoami()                                       # key's effective scope
+```
+
+Agent ergonomics: all reads return plain markdown (no JSON-in-JSON); ids and
+paths both accepted; permission errors state *which scope* is missing.
+A `vctx bridge` CLI command runs MCP-over-stdio proxying to the server with a
+local key — this is how Claude Desktop/Cursor users connect.
+
+### 7.3 CLI (clap)
+
+```
+vctx login / keys create|rotate|revoke
+vctx ls / cat / find <path>
+vctx search "query" [--mode hybrid|keyword|vector|regex]
+vctx put file.md --file local.md            vctx propose --from-dir ./edits
+vctx changes [list|show|accept|reject|resolve]
+vctx history <path>                         # git-backed
+vctx sources add notion|git|website|fs ...  vctx sync [--now]
+vctx skills publish|install
+vctx serve            # run the server      vctx bridge  # stdio MCP proxy
+```
+
+---
+
+## 8. Continuous updates & connectors
+
+```rust
+trait Connector: Send + Sync {
+    fn id(&'static str) -> "...";
+    async fn validate(&Config) -> Result<Capabilities>;
+    /// Items changed since `cursor` (opaque per-connector token).
+    async fn poll(&Config, cursor: &Cursor) -> Result<(Vec<Item>, Cursor)>;
+}
+struct Item { external_id, title, body_markdown, modified_at, action upsert|delete }
+```
+
+Sync run: `poll` → for each item, resolve target node → build a proposed
+change → **merge step**: an LLM pass (via `LlmProvider`) folds the new source
+content into the existing markdown file when the file is human+agent curated
+("work every relevant change into your context" — the reference product's continuous
+updates), or straight replace for `mirror` mode. Result flows through the
+normal change pipeline, so protection/review/ACLs apply unchanged.
+
+Builtin v1 connectors: `fs` (watched directory), `git` (repo docs),
+`website` (crawler → markdown). Notion/Slack/Linear/etc. are separate crates
+in the same workspace, community-owned (`vctx-conn-*`).
+
+---
+
+## 9. Conversational agent, Slack, skills
+
+- **Skills** (the reference product Skills distribution): a skill = markdown file with
+  frontmatter (`name`, `description`, trigger hints) under `/.skills/` in the
+  repo; `publish` snapshots a version; MCP exposes `list_skills` +
+  `get_skill` so agents can self-serve instructions. Near-free to build.
+- **Structure files**: a `.context.md` file per folder whose content is
+  injected as instructions for anything writing into that folder (merge
+  prompts, agent guidance). One lookup rule, same as the reference product's folder
+  structure files.
+- **Conversational agent / Slack tag**: deferred; they're just consumers of
+  MCP + `LlmProvider`. Architecture guarantees nothing blocks them.
+
+---
+
+## 10. Security posture
+
+- API keys stored as SHA-256 hashes; shown once at creation; rotation keeps
+  old key valid for a grace window; revoke is instant.
+- Rate limiting per principal (tower-http); body size caps; regex input
+  compiled with size/length limits (the `regex` crate can't backtracking-
+  explode, but we cap pattern complexity anyway).
+- SSRF guard on the website connector (private ranges blocked by default).
+- Retrieval logs + git history = auditability; admin-only export.
+- Multi-tenant isolation: every query carries `workspace_id` (enforced by
+  sqlx query convention + a review-checked lint rule, later row-level
+  security if desired).
+
+---
+
+## 11. Build order (milestones)
+
+1. **M0 skeleton** — workspace, server boots, migrations, `node` CRUD + tree,
+   JWT auth, `ls/cat/put` via REST+CLI. *(walking skeleton)*
+2. **M1 versions & changes** — change/edit tables, apply pipeline,
+   optimistic-concurrency merge, protection, review CLI, git committer.
+3. **M2 retrieval** — chunker, pgvector + pg_search, hybrid/keyword/regex
+   search, retrieval logs. → *now it's RAG.*
+4. **M3 MCP** — rmcp server + stdio bridge; ACL-filtered search/read/write.
+5. **M4 ACL & keys** — full inheritance rules, manual keys, groups.
+6. **M5 connectors** — trait, scheduler, fs/git/website, merge prompts;
+   skills + structure files.
+7. **M6 polish** — OpenAPI export, Docker Compose, docs site, seed demo.
+
+Each milestone ends with integration tests against a Postgres (testcontainers)
+and a `docker compose` smoke run.
+
+---
+
+## 12. Open questions
+
+- ~~Embedding default~~ **Resolved:** `fastembed` crate in-process (ONNX,
+  auto-downloaded models) as the default `Embedder`; BGE-M3 as the default
+  model, `all-MiniLM-L6-v2` as the lightweight option; Ollama and
+  OpenAI-compatible HTTP providers as alternative implementations. LaBSE-
+  class models are reachable via the API providers but not bundled (256-token
+  limit, superseded by multilingual-e5 / Qwen3-Embedding).
+- `pg_search` requires ParadeDB's Postgres image — acceptable for Compose,
+  but document plain-Postgres fallback (FTS) for people who refuse images.
+- License: MIT vs AGPL (the reference product parity features + open source; AGPL
+  protects against SaaS re-wrap; MIT maximizes adoption). Decide before first
+  commit.

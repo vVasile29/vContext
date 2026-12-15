@@ -1,0 +1,372 @@
+//! REST handlers. Thin: parse → call [`Services`] → serialize. All domain
+//! rules live below this layer.
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Serialize;
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+use vctx_core::{ChangeStatus, InitRequest, SearchHit, SearchMode};
+use vctx_db::services::{EditInput, Services, WriteOutcome};
+
+use crate::auth::Authed;
+use crate::dto::*;
+use crate::AppState;
+
+// ------------------------------------------------------------------- errors
+
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    details: Option<serde_json::Value>,
+}
+
+impl ApiError {
+    pub(crate) fn unauthorized(msg: &str) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: msg.to_string(),
+            details: None,
+        }
+    }
+}
+
+pub type ApiResult<T> = Result<Json<T>, ApiError>;
+
+impl From<vctx_core::Error> for ApiError {
+    fn from(e: vctx_core::Error) -> Self {
+        use vctx_core::Error as E;
+        let status = match &e {
+            E::NotFound { .. } => StatusCode::NOT_FOUND,
+            E::Conflict(_) => StatusCode::CONFLICT,
+            E::Invalid(_) => StatusCode::BAD_REQUEST,
+            E::Forbidden(_) => StatusCode::FORBIDDEN,
+            E::MergeConflict { .. } => StatusCode::CONFLICT,
+            E::Backend(_) | E::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        let details = match &e {
+            E::MergeConflict { path, merged } => Some(json!({ "path": path, "merged": merged })),
+            _ => None,
+        };
+        Self {
+            status,
+            code: e.code(),
+            message: e.to_string(),
+            details,
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut body = json!({ "error": { "code": self.code, "message": self.message } });
+        if let Some(d) = self.details {
+            body["error"]["details"] = d;
+        }
+        (self.status, Json(body)).into_response()
+    }
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn services(state: &Arc<AppState>) -> &Services {
+    &state.services
+}
+
+fn parse_mode(s: Option<&str>) -> Result<SearchMode, ApiError> {
+    Ok(match s.unwrap_or("hybrid") {
+        "hybrid" => SearchMode::Hybrid,
+        "keyword" => SearchMode::Keyword,
+        "vector" => SearchMode::Vector,
+        "regex" => SearchMode::Regex,
+        other => {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: format!("unknown search mode `{other}`"),
+                details: None,
+            })
+        }
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeJson {
+    change: vctx_core::Change,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node: Option<vctx_core::Node>,
+}
+
+// ----------------------------------------------------------------- handlers
+
+/// POST /v1/admin/init — one-shot bootstrap while no keys exist.
+pub async fn init(State(state): State<Arc<AppState>>, Json(req): Json<InitRequest>) -> ApiResult<vctx_core::InitResponse> {
+    Ok(Json(services(&state).init_first_workspace(&req).await?))
+}
+
+/// GET /v1/tree?path=... — children of a folder (or the root).
+#[derive(serde::Deserialize)]
+pub struct TreeQuery {
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+pub async fn tree(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Query(q): Query<TreeQuery>,
+) -> ApiResult<serde_json::Value> {
+    let parent = match q.path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
+        Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?),
+        None => None,
+    };
+    let children = services(&state).list_children(&principal, parent.as_ref().map(|n| n.id)).await?;
+    Ok(Json(json!({
+        "path": parent.map(|n| n.path).unwrap_or_default(),
+        "children": children,
+    })))
+}
+
+pub async fn create_folder(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<CreateFolderReq>,
+) -> ApiResult<vctx_core::Node> {
+    Ok(Json(services(&state).create_folder(&principal, &req.path).await?))
+}
+
+/// GET /v1/resolve?path=... — path → node metadata (no content).
+#[derive(serde::Deserialize)]
+pub struct ResolveQuery {
+    pub path: String,
+}
+
+pub async fn resolve(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Query(q): Query<ResolveQuery>,
+) -> ApiResult<vctx_core::Node> {
+    Ok(Json(services(&state).get_node_by_path(&principal, &q.path).await?))
+}
+
+/// GET /v1/nodes/{id} — metadata by stable id.
+pub async fn get_node(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<vctx_core::Node> {
+    Ok(Json(services(&state).get_node(&principal, id).await?))
+}
+
+/// POST /v1/files — create (never an upsert). 201 when applied, 202 when
+/// the change parks for review under a protected folder.
+pub async fn create_file(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<CreateFileReq>,
+) -> Result<(StatusCode, Json<ChangeJson>), ApiError> {
+    let (change, node) = services(&state).create_file(&principal, &req.path, &req.content).await?;
+    let status = if node.is_some() { StatusCode::CREATED } else { StatusCode::ACCEPTED };
+    Ok((status, Json(ChangeJson { change, node })))
+}
+
+/// GET /v1/files/{id} — metadata + full text.
+pub async fn get_file(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<serde_json::Value> {
+    let (node, content) = services(&state).get_content(&principal, id).await?;
+    Ok(Json(json!({ "node": node, "content": content })))
+}
+
+/// PUT /v1/files/{id}/content — replace with optimistic concurrency.
+pub async fn put_content(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PutContentReq>,
+) -> ApiResult<WriteOutcome> {
+    Ok(Json(
+        services(&state)
+            .put_content(&principal, id, &req.body, req.base_version)
+            .await?,
+    ))
+}
+
+/// PATCH /v1/files/{id} — exactly one of name/parentId/protected.
+pub async fn update_file(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateFileReq>,
+) -> ApiResult<vctx_core::Node> {
+    Ok(Json(
+        services(&state)
+            .update_node(&principal, id, req.name.as_deref(), req.parent_id, req.protected)
+            .await?,
+    ))
+}
+
+/// DELETE /v1/files/{id}?recursive=
+#[derive(serde::Deserialize)]
+pub struct DeleteQuery {
+    #[serde(default)]
+    pub recursive: Option<bool>,
+}
+
+pub async fn delete_node(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+    Query(q): Query<DeleteQuery>,
+) -> Result<StatusCode, ApiError> {
+    services(&state).delete(&principal, id, q.recursive.unwrap_or(false)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn history(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<serde_json::Value> {
+    let versions = services(&state).get_history(&principal, id).await?;
+    let items: Vec<_> = versions
+        .into_iter()
+        .map(|(version, sha, created_at)| json!({ "version": version, "sha256": sha, "createdAt": created_at }))
+        .collect();
+    Ok(Json(json!({ "versions": items })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ListChangesQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+pub async fn propose_change(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<ProposeChangeReq>,
+) -> Result<(StatusCode, Json<vctx_core::Change>), ApiError> {
+    let mut edits = Vec::with_capacity(req.edits.len());
+    for e in req.edits {
+        let kind = match e.kind.as_str() {
+            "create" => vctx_core::EditKind::Create,
+            "replace" => vctx_core::EditKind::Replace,
+            "delete" => vctx_core::EditKind::Delete,
+            other => {
+                return Err(ApiError {
+                    status: StatusCode::BAD_REQUEST,
+                    code: "invalid",
+                    message: format!("unknown edit kind `{other}`"),
+                    details: None,
+                })
+            }
+        };
+        edits.push(EditInput {
+            kind,
+            target_path: e.target_path,
+            node_id: e.node_id,
+            base_version: e.base_version,
+            proposed_body: e.body,
+        });
+    }
+    let change = services(&state).propose_change(&principal, &req.note, edits).await?;
+    Ok((StatusCode::ACCEPTED, Json(change)))
+}
+
+pub async fn list_changes(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Query(q): Query<ListChangesQuery>,
+) -> ApiResult<Vec<vctx_core::Change>> {
+    let status = match q.status.as_deref() {
+        Some(s) => Some(ChangeStatus::parse(s).ok_or(ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: "unknown change status".into(),
+            details: None,
+        })?),
+        None => None,
+    };
+    Ok(Json(services(&state).list_changes(&principal, status).await?))
+}
+
+pub async fn get_change(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<serde_json::Value> {
+    let (change, edits) = services(&state).get_change(&principal, id).await?;
+    Ok(Json(json!({ "change": change, "edits": edits })))
+}
+
+pub async fn accept_change(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<vctx_core::Change> {
+    Ok(Json(services(&state).accept_change(&principal, id).await?))
+}
+
+pub async fn reject_change(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<RejectReq>,
+) -> ApiResult<vctx_core::Change> {
+    Ok(Json(
+        services(&state).reject_change(&principal, id, req.reason.as_deref()).await?,
+    ))
+}
+
+/// POST /v1/search
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResp {
+    mode: String,
+    query: String,
+    results: Vec<SearchHit>,
+}
+
+pub async fn search(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<SearchReq>,
+) -> ApiResult<SearchResp> {
+    let mode = parse_mode(req.mode.as_deref())?;
+    let results = services(&state)
+        .search(&principal, mode, &req.query, req.scope.as_deref(), req.limit.unwrap_or(10).min(50))
+        .await?;
+    Ok(Json(SearchResp {
+        mode: req.mode.unwrap_or_else(|| "hybrid".into()),
+        query: req.query,
+        results,
+    }))
+}
+
+pub async fn create_key(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<CreateKeyReq>,
+) -> ApiResult<serde_json::Value> {
+    let key = services(&state).create_api_key(&principal, &req.name).await?;
+    Ok(Json(json!({ "name": req.name, "key": key, "shownOnce": true })))
+}
+
+pub async fn reindex(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let files = services(&state).reindex(&principal).await?;
+    Ok(Json(json!({ "reindexedFiles": files })))
+}
