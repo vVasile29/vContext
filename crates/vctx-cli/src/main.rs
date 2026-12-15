@@ -91,6 +91,10 @@ enum Cmd {
     },
     /// Rebuild the search index for all files
     Reindex,
+    /// MCP-over-stdio bridge: speak MCP on stdin/stdout, forward to the
+    /// server's /mcp endpoint over HTTP with the configured API key.
+    /// This is how Claude Desktop / Cursor connect: command = `vctx`, args = ["bridge"].
+    Bridge,
 }
 
 #[derive(Subcommand)]
@@ -385,6 +389,72 @@ async fn main() -> Result<()> {
         Cmd::Reindex => {
             let v = api.call(reqwest::Method::POST, "/v1/admin/reindex", None).await?;
             println!("reindexed {} files", v["reindexedFiles"].as_i64().unwrap_or(0));
+        }
+        Cmd::Bridge => bridge(&api).await?,
+    }
+    Ok(())
+}
+
+/// stdio MCP bridge: newline-delimited JSON-RPC on stdin/stdout, each line
+/// POSTed to the server's /mcp endpoint (stateless). Keeps desktop clients
+/// away from long-lived HTTP sessions and gives instant key revocation.
+async fn bridge(api: &Api) -> Result<()> {
+    use std::io::{BufRead, Write};
+    let http = api.http.clone();
+    let key = api.key.clone().context("bridge requires --key / VCTX_KEY")?;
+    let url = format!("{}/mcp", api.base);
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+
+    for line in stdin.lock().lines() {
+        let line = line.context("stdin closed")?;
+        let line = line.trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        let mut resp = http
+            .post(&url)
+            .bearer_auth(&key)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(line)
+            .send()
+            .await;
+
+        // Serialize one answer per request line. SSE-framed answers get
+        // unwrapped to their data payload.
+        match resp {
+            Ok(r) => {
+                let ct = r
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let body = r.text().await.unwrap_or_default();
+                let out = if ct.contains("text/event-stream") {
+                    // take last `data:` line of the stream
+                    body.lines()
+                        .rev()
+                        .find_map(|l| l.strip_prefix("data:").map(|d| d.trim().to_string()))
+                        .unwrap_or_else(|| "{\"error\":\"empty sse response\"}".into())
+                } else if body.trim().is_empty() {
+                    // notifications get 202: stdio needs a response only for requests,
+                    // but emitting nothing for a notification would be fine; emit nothing.
+                    String::new()
+                } else {
+                    body
+                };
+                if !out.is_empty() {
+                    writeln!(stdout, "{out}")?;
+                    stdout.flush()?;
+                }
+            }
+            Err(e) => {
+                let msg = format!("{{\"error\":{{\"message\":\"bridge http failure: {e}\"}}}}");
+                writeln!(stdout, "{msg}")?;
+                stdout.flush()?;
+            }
         }
     }
     Ok(())

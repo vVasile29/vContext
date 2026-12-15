@@ -3,6 +3,7 @@
 mod api;
 mod auth;
 mod dto;
+mod mcp;
 
 use std::sync::Arc;
 
@@ -62,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
         services: Services::new(db, embedder),
     });
 
-    let api = Router::new()
+    let api_routes = Router::new()
         .route("/v1/tree", get(api::tree))
         .route("/v1/resolve", get(api::resolve))
         .route("/v1/nodes/{id}", get(api::get_node))
@@ -81,10 +82,15 @@ async fn main() -> anyhow::Result<()> {
         // everything under /v1 (except admin/init below) needs a valid key
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_api_key));
 
+    let mcp_router = axum::Router::new()
+        .nest_service("/mcp", mcp::mcp_service(state.services.clone()))
+        .layer(middleware::from_fn_with_state(state.clone(), auth::mcp_auth));
+
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/admin/init", post(api::init))
-        .merge(api)
+        .merge(api_routes)
+        .merge(mcp_router)
         .with_state(state)
         .layer(TraceLayer::new_for_http());
 

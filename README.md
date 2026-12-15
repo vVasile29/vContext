@@ -48,7 +48,7 @@ vctx changes accept <id>
 | Embedding generations — model swap auto-retires the old generation (no mixed vectors ever); `vctx reindex` rebuilds, ledger keeps provenance | ✅ live-verified: e5-small → bge-small swap + reindex |
 | Retrieval audit log | ✅ |
 | API keys (hashed, one-shot reveal, multi-key) | ✅ |
-| MCP interface | 🔜 next — the REST surface is complete; MCP is a thin adapter |
+| **MCP server** — `rmcp` Streamable HTTP at `/mcp` + stdio bridge (`vctx bridge`); 10 tools: search/read/write/update/propose/changes/accept/reject/ls/whoami | ✅ live-verified incl. protected-park and merge-conflict UX over the protocol |
 | Workspace ACL inheritance, connectors, git committer | DESIGN.md §4–5, later milestones |
 
 ## Architecture (one paragraph)
@@ -61,6 +61,30 @@ protection intercepts into review; stale bases merge. Every vector belongs
 to an **embedding generation** (`provider/model/dims`); search only ever
 queries the active one, so replacing the embedding model is a config value
 and a reindex — never a schema fight.
+
+## Connect your AI client (MCP)
+
+The server speaks MCP at `/mcp` (Streamable HTTP, API-key bearer auth).
+For desktop clients that only spawn stdio servers, use the bridge:
+
+```json
+{
+  "mcpServers": {
+    "vcontext": {
+      "command": "vctx",
+      "args": ["bridge"],
+      "env": {
+        "VCTX_SERVER": "http://localhost:8080",
+        "VCTX_KEY": "vctx_live_..."
+      }
+    }
+  }
+}
+```
+
+Agents get the same guarantees as humans: protected folders park their
+writes for review, stale edits merge, true conflicts come back as
+model-readable diff3 markers with nothing written.
 
 ## Embeddings
 
