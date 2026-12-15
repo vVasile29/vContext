@@ -142,7 +142,8 @@ pub async fn sync_file(
         passage_ids.push(row.try_get::<i64, _>("id").map_err(e)?);
     }
 
-    let vectors = embedder.embed_documents(&chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>())?;
+    let vectors =
+        embedder.embed_documents(&chunks.iter().map(|c| c.text.clone()).collect::<Vec<_>>())?;
     if vectors.len() != passage_ids.len() {
         return Err(Error::Backend("embedder returned wrong count".into()));
     }
@@ -164,10 +165,7 @@ pub async fn sync_file(
 }
 
 /// Drop a deleted file's passages (and, via FK cascade, its vectors).
-pub async fn remove_passages(
-    conn: &mut PgConnection,
-    node_id: Id,
-) -> vctx_core::Result<()> {
+pub async fn remove_passages(conn: &mut PgConnection, node_id: Id) -> vctx_core::Result<()> {
     sqlx::query("DELETE FROM passage WHERE node_id = $1")
         .bind(node_id)
         .execute(&mut *conn)
@@ -185,11 +183,13 @@ pub async fn reindex_workspace(
 ) -> vctx_core::Result<u64> {
     let gen = active_generation(&mut *conn, ws, embedder).await?;
     // Deleting passages cascades the old vectors away via FK.
-    sqlx::query("DELETE FROM passage WHERE node_id IN (SELECT id FROM node WHERE workspace_id = $1)")
-        .bind(ws)
-        .execute(&mut *conn)
-        .await
-        .map_err(e)?;
+    sqlx::query(
+        "DELETE FROM passage WHERE node_id IN (SELECT id FROM node WHERE workspace_id = $1)",
+    )
+    .bind(ws)
+    .execute(&mut *conn)
+    .await
+    .map_err(e)?;
     tracing::info!(generation = %gen, "cleared workspace index");
 
     let files: Vec<(Id, String)> = sqlx::query_as(

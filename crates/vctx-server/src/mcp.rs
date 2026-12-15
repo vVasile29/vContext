@@ -11,9 +11,7 @@ use vctx_mcp::VctxMcp;
 
 /// Build the MCP tower service over shared services. The factory runs per
 /// request inside the auth middleware's `CURRENT_PRINCIPAL` scope.
-pub fn mcp_service(
-    services: Services,
-) -> StreamableHttpService<VctxMcp, NeverSessionManager> {
+pub fn mcp_service(services: Services) -> StreamableHttpService<VctxMcp, NeverSessionManager> {
     let config = StreamableHttpServerConfig::default()
         // Stateless MCP: no session issuance at all...
         .with_legacy_session_mode(false)
@@ -22,9 +20,14 @@ pub fn mcp_service(
 
     StreamableHttpService::new(
         move || {
-            let principal = vctx_mcp::CURRENT_PRINCIPAL.try_with(|p| p.clone()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no authenticated principal")
-            })?;
+            let principal = vctx_mcp::CURRENT_PRINCIPAL
+                .try_with(|p| p.clone())
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "no authenticated principal",
+                    )
+                })?;
             Ok(VctxMcp::new(services.clone(), principal))
         },
         NeverSessionManager::default().into(),

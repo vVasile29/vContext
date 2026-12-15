@@ -95,7 +95,15 @@ pub async fn insert(
     // The connector's own principal: baseline none, edit on the target
     // subtree. It can import there and nothing else.
     acl::grant(&mut *conn, ws, "source", id, None, vctx_core::Level::None).await?;
-    acl::grant(&mut *conn, ws, "source", id, Some(target_node_id), vctx_core::Level::Edit).await?;
+    acl::grant(
+        &mut *conn,
+        ws,
+        "source",
+        id,
+        Some(target_node_id),
+        vctx_core::Level::Edit,
+    )
+    .await?;
 
     get_by_id(&mut *conn, ws, id).await
 }
@@ -113,7 +121,9 @@ where
         .map_err(e)?;
     row.as_ref()
         .map(row_to_source)
-        .ok_or_else(|| Error::NotFound { what: "source".into() })
+        .ok_or_else(|| Error::NotFound {
+            what: "source".into(),
+        })
 }
 
 pub async fn get_by_name<'e, E>(exec: E, ws: Id, name: &str) -> vctx_core::Result<Source>
@@ -129,7 +139,9 @@ where
         .map_err(e)?;
     row.as_ref()
         .map(row_to_source)
-        .ok_or_else(|| Error::NotFound { what: format!("source `{name}`") })
+        .ok_or_else(|| Error::NotFound {
+            what: format!("source `{name}`"),
+        })
 }
 
 pub async fn list<'e, E>(exec: E, ws: Id) -> vctx_core::Result<Vec<Source>>
@@ -137,7 +149,11 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let sql = format!("SELECT {COLS} FROM source WHERE workspace_id = $1 ORDER BY name");
-    let rows = sqlx::query(&sql).bind(ws).fetch_all(exec).await.map_err(e)?;
+    let rows = sqlx::query(&sql)
+        .bind(ws)
+        .fetch_all(exec)
+        .await
+        .map_err(e)?;
     Ok(rows.iter().map(row_to_source).collect())
 }
 
@@ -157,22 +173,19 @@ where
 
 /// Persist the outcome of a sync run. The cursor advances even for partial
 /// success — connector cursors are monotone (see `vctx_core::connect`).
-pub async fn record_run<'e, E>(
-    exec: E,
-    id: Id,
-    cursor: &str,
-    status: &str,
-) -> vctx_core::Result<()>
+pub async fn record_run<'e, E>(exec: E, id: Id, cursor: &str, status: &str) -> vctx_core::Result<()>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    sqlx::query("UPDATE source SET cursor = $2, last_run_at = now(), last_status = $3 WHERE id = $1")
-        .bind(id)
-        .bind(cursor)
-        .bind(status)
-        .execute(exec)
-        .await
-        .map_err(e)?;
+    sqlx::query(
+        "UPDATE source SET cursor = $2, last_run_at = now(), last_status = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(cursor)
+    .bind(status)
+    .execute(exec)
+    .await
+    .map_err(e)?;
     Ok(())
 }
 
@@ -185,7 +198,9 @@ pub async fn delete(conn: &mut sqlx::PgConnection, ws: Id, id: Id) -> vctx_core:
         .await
         .map_err(e)?;
     if res.rows_affected() == 0 {
-        return Err(Error::NotFound { what: "source".into() });
+        return Err(Error::NotFound {
+            what: "source".into(),
+        });
     }
     acl::revoke_all(&mut *conn, "source", id).await?;
     Ok(())

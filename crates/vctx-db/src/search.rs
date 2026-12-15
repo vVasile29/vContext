@@ -43,7 +43,7 @@ pub async fn search(
     let full = {
         let mut conn = db.pool().acquire().await.map_err(e)?;
         crate::acl::baseline(
-            &mut *conn,
+            &mut conn,
             principal.workspace_id,
             vctx_core::PrincipalKind::ApiKey.as_str(),
             principal.key_id,
@@ -62,7 +62,14 @@ pub async fn search(
         }
     };
 
-    crate::search::log(db, principal, req, &hits, started.elapsed().as_millis() as i32).await;
+    crate::search::log(
+        db,
+        principal,
+        req,
+        &hits,
+        started.elapsed().as_millis() as i32,
+    )
+    .await;
     Ok(hits)
 }
 
@@ -78,7 +85,11 @@ const HITS_SELECT: &str = "WITH RECURSIVE paths AS ( \
 
 fn scope_clause(scope: Option<&str>) -> String {
     match scope {
-        Some(s) => format!("AND (p.path = '{}' OR p.path LIKE '{}/%')", s.replace('\'', "''"), s.replace('\'', "''")),
+        Some(s) => format!(
+            "AND (p.path = '{}' OR p.path LIKE '{}/%')",
+            s.replace('\'', "''"),
+            s.replace('\'', "''")
+        ),
         None => String::new(),
     }
 }
@@ -177,7 +188,7 @@ async fn vector(
     full: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
     let mut conn = db.pool().acquire().await.map_err(e)?;
-    let gen = active_generation(&mut *conn, principal.workspace_id, embedder).await?;
+    let gen = active_generation(&mut conn, principal.workspace_id, embedder).await?;
     drop(conn);
     let qv = embedder.embed_query(req.query)?;
     let literal = to_pgvector_literal(&qv);
@@ -289,7 +300,13 @@ fn fuse_rrf(keyword: &[SearchHit], vector: &[SearchHit], limit: usize) -> Vec<Se
         .collect()
 }
 
-async fn log(db: &Db, principal: &Principal, req: &SearchRequest<'_>, hits: &[SearchHit], took_ms: i32) {
+async fn log(
+    db: &Db,
+    principal: &Principal,
+    req: &SearchRequest<'_>,
+    hits: &[SearchHit],
+    took_ms: i32,
+) {
     let res = sqlx::query(
         "INSERT INTO retrieval_log (workspace_id, principal, query, mode, result_count, took_ms) \
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -345,7 +362,9 @@ mod tests {
 
     #[test]
     fn rrf_respects_limit() {
-        let hits: Vec<SearchHit> = (0..30).map(|i| hit(Id::now_v7(), &format!("t{i}"))).collect();
+        let hits: Vec<SearchHit> = (0..30)
+            .map(|i| hit(Id::now_v7(), &format!("t{i}")))
+            .collect();
         assert_eq!(fuse_rrf(&hits, &[], 5).len(), 5);
     }
 }

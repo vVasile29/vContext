@@ -112,7 +112,11 @@ fn add_feature(v: &mut [f32], dims: usize, feature: &str) {
     let h = fnv1a64(feature.as_bytes());
     let idx = (h % dims as u64) as usize;
     // A second hash picks the sign, halving collision noise (hashing trick).
-    let sign = if (fnv1a64(&h.to_le_bytes()) & 1) == 0 { 1.0 } else { -1.0 };
+    let sign = if (fnv1a64(&h.to_le_bytes()) & 1) == 0 {
+        1.0
+    } else {
+        -1.0
+    };
     v[idx] += sign;
 }
 

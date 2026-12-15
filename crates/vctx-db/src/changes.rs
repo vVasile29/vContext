@@ -180,7 +180,9 @@ pub async fn get_with_edits(
     .fetch_optional(&mut *conn)
     .await
     .map_err(e)?
-    .ok_or_else(|| vctx_core::Error::NotFound { what: "change".into() })?
+    .ok_or_else(|| vctx_core::Error::NotFound {
+        what: "change".into(),
+    })?
     .into_change();
 
     let edits = sqlx::query_as::<_, EditRow>(
@@ -195,7 +197,11 @@ pub async fn get_with_edits(
     Ok((change, edits.into_iter().map(EditRow::into_edit).collect()))
 }
 
-pub async fn list<'e, E>(exec: E, ws: Id, status: Option<ChangeStatus>) -> vctx_core::Result<Vec<Change>>
+pub async fn list<'e, E>(
+    exec: E,
+    ws: Id,
+    status: Option<ChangeStatus>,
+) -> vctx_core::Result<Vec<Change>>
 where
     E: Executor<'e, Database = Postgres>,
 {

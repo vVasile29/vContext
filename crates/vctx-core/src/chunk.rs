@@ -28,8 +28,8 @@ pub fn chunk_markdown(md: &str) -> Vec<Chunk> {
         if let Some((level, title)) = parse_heading(&block) {
             flush(&mut chunks, &headings, &mut current, &mut current_len);
             headings[level] = Some(title.clone());
-            for l in (level + 1)..=6 {
-                headings[l] = None;
+            if level < 6 {
+                headings[level + 1..].fill(None);
             }
             // Keep the heading itself in the chunk text so keyword search
             // can match section titles.

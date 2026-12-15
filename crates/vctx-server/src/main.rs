@@ -44,25 +44,37 @@ async fn main() -> anyhow::Result<()> {
     // existing workspaces keep their generation-tagged vectors and reindex
     // into the new generation on demand (`vctx reindex` after a model
     // change creates/activates it via the same lifecycle code).
-    let embedder: std::sync::Arc<dyn vctx_core::embed::Embedder> = match std::env::var("VCTX_EMBEDDER")
-        .unwrap_or_else(|_| "hash".into())
-        .as_str()
-    {
-        "hash" | "" => Arc::new(HashEmbedder::default()),
-        name => match vctx_embed::spec_from_name(name) {
-            Some(spec) => {
-                tracing::info!(model = name, "loading fastembed model (downloads on first run)");
-                Arc::new(vctx_embed::FastEmbedder::new(spec)?)
-            }
-            None => {
-                tracing::warn!("unknown VCTX_EMBEDDER `{name}`; falling back to hash embedder");
-                Arc::new(HashEmbedder::default())
-            }
-        },
-    };
-    tracing::info!(provider = embedder.info().provider, model = embedder.info().model, dims = embedder.info().dims, "embedder ready");
+    let embedder: std::sync::Arc<dyn vctx_core::embed::Embedder> =
+        match std::env::var("VCTX_EMBEDDER")
+            .unwrap_or_else(|_| "hash".into())
+            .as_str()
+        {
+            "hash" | "" => Arc::new(HashEmbedder::default()),
+            name => match vctx_embed::spec_from_name(name) {
+                Some(spec) => {
+                    tracing::info!(
+                        model = name,
+                        "loading fastembed model (downloads on first run)"
+                    );
+                    Arc::new(vctx_embed::FastEmbedder::new(spec)?)
+                }
+                None => {
+                    tracing::warn!("unknown VCTX_EMBEDDER `{name}`; falling back to hash embedder");
+                    Arc::new(HashEmbedder::default())
+                }
+            },
+        };
+    tracing::info!(
+        provider = embedder.info().provider,
+        model = embedder.info().model,
+        dims = embedder.info().dims,
+        "embedder ready"
+    );
     let state = Arc::new(AppState {
-        engine: sync::SyncEngine::new(Services::new(db.clone(), embedder.clone()), vctx_connectors::Registry::builtin()),
+        engine: sync::SyncEngine::new(
+            Services::new(db.clone(), embedder.clone()),
+            vctx_connectors::Registry::builtin(),
+        ),
         services: Services::new(db, embedder),
     });
 
@@ -78,30 +90,56 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/nodes/{id}", get(api::get_node))
         .route("/v1/folders", post(api::create_folder))
         .route("/v1/files", post(api::create_file))
-        .route("/v1/files/{id}", get(api::get_file).patch(api::update_file).delete(api::delete_node))
-        .route("/v1/files/{id}/content", axum::routing::put(api::put_content))
+        .route(
+            "/v1/files/{id}",
+            get(api::get_file)
+                .patch(api::update_file)
+                .delete(api::delete_node),
+        )
+        .route(
+            "/v1/files/{id}/content",
+            axum::routing::put(api::put_content),
+        )
         .route("/v1/files/{id}/history", get(api::history))
-        .route("/v1/changes", post(api::propose_change).get(api::list_changes))
+        .route(
+            "/v1/changes",
+            post(api::propose_change).get(api::list_changes),
+        )
         .route("/v1/changes/{id}", get(api::get_change))
         .route("/v1/changes/{id}/accept", post(api::accept_change))
         .route("/v1/changes/{id}/reject", post(api::reject_change))
         .route("/v1/search", post(api::search))
         .route("/v1/keys", get(api::list_keys).post(api::create_key))
-        .route("/v1/acls", get(api::list_access).put(api::grant).delete(api::revoke))
+        .route(
+            "/v1/acls",
+            get(api::list_access).put(api::grant).delete(api::revoke),
+        )
         .route("/v1/connectors", get(api::list_connectors))
-        .route("/v1/sources", get(api::list_sources).post(api::create_source))
-        .route("/v1/sources/{id}", axum::routing::delete(api::delete_source))
+        .route(
+            "/v1/sources",
+            get(api::list_sources).post(api::create_source),
+        )
+        .route(
+            "/v1/sources/{id}",
+            axum::routing::delete(api::delete_source),
+        )
         .route("/v1/sources/{id}/sync", post(api::sync_source))
         .route("/v1/skills", get(api::list_skills).post(api::publish_skill))
         .route("/v1/skills/{name}", get(api::get_skill))
         .route("/v1/context", get(api::folder_context))
         .route("/v1/admin/reindex", post(api::reindex))
         // everything under /v1 (except admin/init below) needs a valid key
-        .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_api_key));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_api_key,
+        ));
 
     let mcp_router = axum::Router::new()
         .nest_service("/mcp", mcp::mcp_service(state.services.clone()))
-        .layer(middleware::from_fn_with_state(state.clone(), auth::mcp_auth));
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::mcp_auth,
+        ));
 
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))

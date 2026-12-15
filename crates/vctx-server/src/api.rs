@@ -108,7 +108,10 @@ pub struct ChangeJson {
 // ----------------------------------------------------------------- handlers
 
 /// POST /v1/admin/init — one-shot bootstrap while no keys exist.
-pub async fn init(State(state): State<Arc<AppState>>, Json(req): Json<InitRequest>) -> ApiResult<vctx_core::InitResponse> {
+pub async fn init(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InitRequest>,
+) -> ApiResult<vctx_core::InitResponse> {
     Ok(Json(services(&state).init_first_workspace(&req).await?))
 }
 
@@ -124,11 +127,17 @@ pub async fn tree(
     principal: Authed,
     Query(q): Query<TreeQuery>,
 ) -> ApiResult<serde_json::Value> {
-    let parent = match q.path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
+    let parent = match q
+        .path
+        .as_deref()
+        .filter(|p| !p.trim_matches('/').is_empty())
+    {
         Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?),
         None => None,
     };
-    let children = services(&state).list_children(&principal, parent.as_ref().map(|n| n.id)).await?;
+    let children = services(&state)
+        .list_children(&principal, parent.as_ref().map(|n| n.id))
+        .await?;
     Ok(Json(json!({
         "path": parent.map(|n| n.path).unwrap_or_default(),
         "children": children,
@@ -140,7 +149,11 @@ pub async fn create_folder(
     principal: Authed,
     Json(req): Json<CreateFolderReq>,
 ) -> ApiResult<vctx_core::Node> {
-    Ok(Json(services(&state).create_folder(&principal, &req.path).await?))
+    Ok(Json(
+        services(&state)
+            .create_folder(&principal, &req.path)
+            .await?,
+    ))
 }
 
 /// GET /v1/resolve?path=... — path → node metadata (no content).
@@ -154,7 +167,11 @@ pub async fn resolve(
     principal: Authed,
     Query(q): Query<ResolveQuery>,
 ) -> ApiResult<vctx_core::Node> {
-    Ok(Json(services(&state).get_node_by_path(&principal, &q.path).await?))
+    Ok(Json(
+        services(&state)
+            .get_node_by_path(&principal, &q.path)
+            .await?,
+    ))
 }
 
 /// GET /v1/nodes/{id} — metadata by stable id.
@@ -173,8 +190,14 @@ pub async fn create_file(
     principal: Authed,
     Json(req): Json<CreateFileReq>,
 ) -> Result<(StatusCode, Json<ChangeJson>), ApiError> {
-    let (change, node) = services(&state).create_file(&principal, &req.path, &req.content).await?;
-    let status = if node.is_some() { StatusCode::CREATED } else { StatusCode::ACCEPTED };
+    let (change, node) = services(&state)
+        .create_file(&principal, &req.path, &req.content)
+        .await?;
+    let status = if node.is_some() {
+        StatusCode::CREATED
+    } else {
+        StatusCode::ACCEPTED
+    };
     Ok((status, Json(ChangeJson { change, node })))
 }
 
@@ -211,7 +234,13 @@ pub async fn update_file(
 ) -> ApiResult<vctx_core::Node> {
     Ok(Json(
         services(&state)
-            .update_node(&principal, id, req.name.as_deref(), req.parent_id, req.protected)
+            .update_node(
+                &principal,
+                id,
+                req.name.as_deref(),
+                req.parent_id,
+                req.protected,
+            )
             .await?,
     ))
 }
@@ -229,7 +258,9 @@ pub async fn delete_node(
     Path(id): Path<Uuid>,
     Query(q): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    services(&state).delete(&principal, id, q.recursive.unwrap_or(false)).await?;
+    services(&state)
+        .delete(&principal, id, q.recursive.unwrap_or(false))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -280,7 +311,9 @@ pub async fn propose_change(
             proposed_body: e.body,
         });
     }
-    let change = services(&state).propose_change(&principal, &req.note, edits).await?;
+    let change = services(&state)
+        .propose_change(&principal, &req.note, edits)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(change)))
 }
 
@@ -298,7 +331,9 @@ pub async fn list_changes(
         })?),
         None => None,
     };
-    Ok(Json(services(&state).list_changes(&principal, status).await?))
+    Ok(Json(
+        services(&state).list_changes(&principal, status).await?,
+    ))
 }
 
 pub async fn get_change(
@@ -325,7 +360,9 @@ pub async fn reject_change(
     Json(req): Json<RejectReq>,
 ) -> ApiResult<vctx_core::Change> {
     Ok(Json(
-        services(&state).reject_change(&principal, id, req.reason.as_deref()).await?,
+        services(&state)
+            .reject_change(&principal, id, req.reason.as_deref())
+            .await?,
     ))
 }
 
@@ -345,7 +382,13 @@ pub async fn search(
 ) -> ApiResult<SearchResp> {
     let mode = parse_mode(req.mode.as_deref())?;
     let results = services(&state)
-        .search(&principal, mode, &req.query, req.scope.as_deref(), req.limit.unwrap_or(10).min(50))
+        .search(
+            &principal,
+            mode,
+            &req.query,
+            req.scope.as_deref(),
+            req.limit.unwrap_or(10).min(50),
+        )
         .await?;
     Ok(Json(SearchResp {
         mode: req.mode.unwrap_or_else(|| "hybrid".into()),
@@ -359,8 +402,12 @@ pub async fn create_key(
     principal: Authed,
     Json(req): Json<CreateKeyReq>,
 ) -> ApiResult<serde_json::Value> {
-    let (id, key) = services(&state).create_api_key(&principal, &req.name).await?;
-    Ok(Json(json!({ "id": id, "name": req.name, "key": key, "shownOnce": true })))
+    let (id, key) = services(&state)
+        .create_api_key(&principal, &req.name)
+        .await?;
+    Ok(Json(
+        json!({ "id": id, "name": req.name, "key": key, "shownOnce": true }),
+    ))
 }
 
 /// GET /v1/keys — id + name of every key (needed to address grants).
@@ -397,11 +444,17 @@ pub async fn grant(
     Json(req): Json<GrantReq>,
 ) -> ApiResult<serde_json::Value> {
     let level = parse_level(&req.level)?;
-    let node_id = match req.path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
+    let node_id = match req
+        .path
+        .as_deref()
+        .filter(|p| !p.trim_matches('/').is_empty())
+    {
         Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?.id),
         None => None,
     };
-    services(&state).grant_access(&principal, req.key_id, node_id, level).await?;
+    services(&state)
+        .grant_access(&principal, req.key_id, node_id, level)
+        .await?;
     Ok(Json(json!({
         "keyId": req.key_id,
         "path": req.path.unwrap_or_else(|| "(workspace)".into()),
@@ -415,11 +468,17 @@ pub async fn revoke(
     principal: Authed,
     Json(req): Json<RevokeReq>,
 ) -> ApiResult<serde_json::Value> {
-    let node_id = match req.path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
+    let node_id = match req
+        .path
+        .as_deref()
+        .filter(|p| !p.trim_matches('/').is_empty())
+    {
         Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?.id),
         None => None,
     };
-    let removed = services(&state).revoke_access(&principal, req.key_id, node_id).await?;
+    let removed = services(&state)
+        .revoke_access(&principal, req.key_id, node_id)
+        .await?;
     Ok(Json(json!({ "removed": removed })))
 }
 
@@ -455,7 +514,9 @@ pub async fn reindex(
 
 /// GET /v1/connectors — which connector names `POST /v1/sources` accepts.
 pub async fn list_connectors(State(state): State<Arc<AppState>>) -> ApiResult<serde_json::Value> {
-    Ok(Json(json!({ "connectors": state.engine.registry().names() })))
+    Ok(Json(
+        json!({ "connectors": state.engine.registry().names() }),
+    ))
 }
 
 /// POST /v1/sources — register a continuous-update source. The config is
@@ -465,16 +526,20 @@ pub async fn create_source(
     principal: Authed,
     Json(req): Json<CreateSourceReq>,
 ) -> ApiResult<vctx_db::sources::Source> {
-    let connector = state.engine.registry().get(&req.connector).ok_or(ApiError {
-        status: StatusCode::BAD_REQUEST,
-        code: "invalid",
-        message: format!(
-            "unknown connector `{}` (available: {})",
-            req.connector,
-            state.engine.registry().names().join(", ")
-        ),
-        details: None,
-    })?;
+    let connector = state
+        .engine
+        .registry()
+        .get(&req.connector)
+        .ok_or(ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid",
+            message: format!(
+                "unknown connector `{}` (available: {})",
+                req.connector,
+                state.engine.registry().names().join(", ")
+            ),
+            details: None,
+        })?;
     connector.validate(&req.config).map_err(|e| ApiError {
         status: StatusCode::BAD_REQUEST,
         code: "invalid",
@@ -562,7 +627,11 @@ pub async fn publish_skill(
     principal: Authed,
     Json(req): Json<PublishSkillReq>,
 ) -> ApiResult<vctx_db::services::WriteOutcome> {
-    Ok(Json(services(&state).publish_skill(&principal, &req.name, &req.content).await?))
+    Ok(Json(
+        services(&state)
+            .publish_skill(&principal, &req.name, &req.content)
+            .await?,
+    ))
 }
 
 /// GET /v1/context?path=... — the `.context.md` chain for a path.

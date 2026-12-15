@@ -24,7 +24,10 @@ pub struct SkillMeta {
 /// Returns (key, value) pairs in file order plus the body after the block.
 /// Tolerant by design: a file with no `---` opener is all body.
 pub fn parse_frontmatter(md: &str) -> (Vec<(String, String)>, &str) {
-    let Some(rest) = md.strip_prefix("---\n").or_else(|| md.strip_prefix("---\r\n")) else {
+    let Some(rest) = md
+        .strip_prefix("---\n")
+        .or_else(|| md.strip_prefix("---\r\n"))
+    else {
         return (Vec::new(), md);
     };
     let mut meta = Vec::new();
@@ -33,7 +36,10 @@ pub fn parse_frontmatter(md: &str) -> (Vec<(String, String)>, &str) {
         if pos > rest.len() {
             break;
         }
-        let end = rest[pos..].find('\n').map(|i| pos + i).unwrap_or(rest.len());
+        let end = rest[pos..]
+            .find('\n')
+            .map(|i| pos + i)
+            .unwrap_or(rest.len());
         let line_raw = &rest[pos..end];
         let line = line_raw.strip_suffix('\r').unwrap_or(line_raw);
         if line == "---" {
@@ -41,7 +47,10 @@ pub fn parse_frontmatter(md: &str) -> (Vec<(String, String)>, &str) {
         }
         if let Some((k, v)) = line.split_once(':') {
             let v = v.trim();
-            let v = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(v);
+            let v = v
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(v);
             meta.push((k.trim().to_string(), v.to_string()));
         }
         pos = end + 1;
@@ -114,7 +123,11 @@ mod tests {
     fn context_chain_is_root_to_parent_folder() {
         assert_eq!(
             context_chain("guides/deep/deploy.md"),
-            vec![".context.md", "guides/.context.md", "guides/deep/.context.md"]
+            vec![
+                ".context.md",
+                "guides/.context.md",
+                "guides/deep/.context.md"
+            ]
         );
         // Even a root-level file inherits the repository-wide instructions.
         assert_eq!(context_chain("deploy.md"), vec![".context.md"]);

@@ -10,7 +10,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use vctx_core::connect::{Capabilities, Connector, ConnectorError, ConnectorResult, Item, ItemAction};
+use vctx_core::connect::{
+    Capabilities, Connector, ConnectorError, ConnectorResult, Item, ItemAction,
+};
 
 pub struct FsConnector;
 
@@ -56,7 +58,11 @@ impl Connector for FsConnector {
                 root.display()
             )));
         }
-        let since: u128 = if cursor.is_empty() { 0 } else { cursor.parse().unwrap_or(0) };
+        let since: u128 = if cursor.is_empty() {
+            0
+        } else {
+            cursor.parse().unwrap_or(0)
+        };
 
         let mut items = Vec::new();
         let mut max_seen = since;
@@ -81,7 +87,7 @@ impl Connector for FsConnector {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
     #[test]
     fn empty_cursor_reads_everything() {

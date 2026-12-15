@@ -8,7 +8,9 @@ use crate::err::e;
 
 /// Normalized path segments: no leading/trailing slash, no empty parts.
 pub fn split_path(path: &str) -> Vec<&str> {
-    path.split('/').filter(|s| !s.is_empty() && *s != ".").collect()
+    path.split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect()
 }
 
 /// Downward CTE computing the path of every live node in a workspace.
@@ -44,7 +46,11 @@ impl NodeRow {
         Node {
             id: self.id,
             workspace_id: ws,
-            kind: if self.kind == "folder" { NodeKind::Folder } else { NodeKind::File },
+            kind: if self.kind == "folder" {
+                NodeKind::Folder
+            } else {
+                NodeKind::File
+            },
             name: self.name,
             parent_id: self.parent_id,
             protected: self.protected,
@@ -61,30 +67,36 @@ pub async fn get_by_id<'e, E>(exec: E, ws: Id, id: Id) -> vctx_core::Result<Node
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let sql = format!("{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id WHERE n.id = $2");
+    let sql = format!(
+        "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id WHERE n.id = $2"
+    );
     let row = sqlx::query_as::<_, NodeRow>(&sql)
         .bind(ws)
         .bind(id)
         .fetch_optional(exec)
         .await
         .map_err(e)?;
-    row.map(|r| r.into_node(ws))
-        .ok_or_else(|| Error::NotFound { what: "file or folder".into() })
+    row.map(|r| r.into_node(ws)).ok_or_else(|| Error::NotFound {
+        what: "file or folder".into(),
+    })
 }
 
 pub async fn get_by_path<'e, E>(exec: E, ws: Id, path: &str) -> vctx_core::Result<Node>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let sql = format!("{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id WHERE p.path = $2");
+    let sql = format!(
+        "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id WHERE p.path = $2"
+    );
     let row = sqlx::query_as::<_, NodeRow>(&sql)
         .bind(ws)
         .bind(path.trim_matches('/'))
         .fetch_optional(exec)
         .await
         .map_err(e)?;
-    row.map(|r| r.into_node(ws))
-        .ok_or_else(|| Error::NotFound { what: format!("path `{path}`") })
+    row.map(|r| r.into_node(ws)).ok_or_else(|| Error::NotFound {
+        what: format!("path `{path}`"),
+    })
 }
 
 /// Direct children of `parent` (nil parent = workspace root), folders first.
@@ -101,12 +113,17 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     let sql = if full {
-        format!("{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
-            WHERE n.parent_id IS NOT DISTINCT FROM $2 ORDER BY n.kind, lower(n.name)")
+        format!(
+            "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+            WHERE n.parent_id IS NOT DISTINCT FROM $2 ORDER BY n.kind, lower(n.name)"
+        )
     } else {
-        format!("{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+        format!(
+            "{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
             WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {} ORDER BY n.kind, lower(n.name)",
-            crate::acl::READABLE_CTES, crate::acl::READABLE_PRED)
+            crate::acl::READABLE_CTES,
+            crate::acl::READABLE_PRED
+        )
     };
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
     if !full {
@@ -127,7 +144,10 @@ where
         SELECT n.id, n.protected, n.parent_id, u.d + 1 FROM node n JOIN up u ON n.id = u.parent_id \
         WHERE u.d < 32) SELECT bool_or(protected) AS p FROM up";
     let row = sqlx::query(sql).bind(id).fetch_one(exec).await.map_err(e)?;
-    Ok(row.try_get::<Option<bool>, _>("p").map_err(e)?.unwrap_or(false))
+    Ok(row
+        .try_get::<Option<bool>, _>("p")
+        .map_err(e)?
+        .unwrap_or(false))
 }
 
 /// True if `maybe_descendant` is `id` itself or below it. Guards moves into
@@ -144,20 +164,26 @@ where
         UNION ALL \
         SELECT n.id, n.parent_id, u.d + 1 FROM node n JOIN up u ON n.id = u.parent_id \
         WHERE u.d < 32) SELECT EXISTS (SELECT 1 FROM up WHERE id = $2) AS hit";
-    let row = sqlx::query(sql).bind(node).bind(ancestor).fetch_one(exec).await.map_err(e)?;
-    Ok(row.try_get::<bool, _>("hit").map_err(e)?)
+    let row = sqlx::query(sql)
+        .bind(node)
+        .bind(ancestor)
+        .fetch_one(exec)
+        .await
+        .map_err(e)?;
+    row.try_get::<bool, _>("hit").map_err(e)
 }
 
 pub async fn count_live_children<'e, E>(exec: E, id: Id) -> vctx_core::Result<i64>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query("SELECT count(*) AS c FROM node WHERE parent_id = $1 AND deleted_at IS NULL")
-        .bind(id)
-        .fetch_one(exec)
-        .await
-        .map_err(e)?;
-    Ok(row.try_get::<i64, _>("c").map_err(e)?)
+    let row =
+        sqlx::query("SELECT count(*) AS c FROM node WHERE parent_id = $1 AND deleted_at IS NULL")
+            .bind(id)
+            .fetch_one(exec)
+            .await
+            .map_err(e)?;
+    row.try_get::<i64, _>("c").map_err(e)
 }
 
 /// Insert a node. Returns its id; caller re-reads via `get_by_id` for path.
@@ -172,18 +198,20 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     let id = vctx_core::new_id();
-    sqlx::query("INSERT INTO node (id, workspace_id, kind, name, parent_id) VALUES ($1, $2, $3, $4, $5)")
-        .bind(id)
-        .bind(ws)
-        .bind(match kind {
-            NodeKind::File => "file",
-            NodeKind::Folder => "folder",
-        })
-        .bind(name)
-        .bind(parent)
-        .execute(exec)
-        .await
-        .map_err(e)?;
+    sqlx::query(
+        "INSERT INTO node (id, workspace_id, kind, name, parent_id) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(ws)
+    .bind(match kind {
+        NodeKind::File => "file",
+        NodeKind::Folder => "folder",
+    })
+    .bind(name)
+    .bind(parent)
+    .execute(exec)
+    .await
+    .map_err(e)?;
     Ok(id)
 }
 
@@ -194,8 +222,7 @@ pub async fn ensure_folder_chain(
     conn: &mut sqlx::PgConnection,
     ws: Id,
     path: &str,
-) -> vctx_core::Result<Node>
-{
+) -> vctx_core::Result<Node> {
     let mut parent: Option<Id> = None;
     for seg in split_path(path) {
         let existing: Option<NodeRow> = sqlx::query_as(
@@ -212,7 +239,9 @@ pub async fn ensure_folder_chain(
         parent = Some(match existing {
             Some(row) => {
                 if row.kind != "folder" {
-                    return Err(Error::Conflict(format!("`{seg}` exists as a file in that folder")));
+                    return Err(Error::Conflict(format!(
+                        "`{seg}` exists as a file in that folder"
+                    )));
                 }
                 row.id
             }
@@ -231,16 +260,22 @@ where
 {
     let name = new_name.trim_matches('/');
     if name.is_empty() || name.contains('/') {
-        return Err(Error::Invalid("name must be non-empty and contain no `/`".into()));
+        return Err(Error::Invalid(
+            "name must be non-empty and contain no `/`".into(),
+        ));
     }
-    let res = sqlx::query("UPDATE node SET name = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
-        .bind(id)
-        .bind(name)
-        .execute(exec)
-        .await
-        .map_err(e)?;
+    let res = sqlx::query(
+        "UPDATE node SET name = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(name)
+    .execute(exec)
+    .await
+    .map_err(e)?;
     if res.rows_affected() == 0 {
-        return Err(Error::NotFound { what: "node".into() });
+        return Err(Error::NotFound {
+            what: "node".into(),
+        });
     }
     Ok(())
 }
@@ -249,14 +284,18 @@ pub async fn set_parent<'e, E>(exec: E, id: Id, new_parent: Option<Id>) -> vctx_
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let res = sqlx::query("UPDATE node SET parent_id = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
-        .bind(id)
-        .bind(new_parent)
-        .execute(exec)
-        .await
-        .map_err(e)?;
+    let res = sqlx::query(
+        "UPDATE node SET parent_id = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(new_parent)
+    .execute(exec)
+    .await
+    .map_err(e)?;
     if res.rows_affected() == 0 {
-        return Err(Error::NotFound { what: "node".into() });
+        return Err(Error::NotFound {
+            what: "node".into(),
+        });
     }
     Ok(())
 }
@@ -265,14 +304,18 @@ pub async fn set_protected<'e, E>(exec: E, id: Id, protected: bool) -> vctx_core
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let res = sqlx::query("UPDATE node SET protected = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
-        .bind(id)
-        .bind(protected)
-        .execute(exec)
-        .await
-        .map_err(e)?;
+    let res = sqlx::query(
+        "UPDATE node SET protected = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(protected)
+    .execute(exec)
+    .await
+    .map_err(e)?;
     if res.rows_affected() == 0 {
-        return Err(Error::NotFound { what: "node".into() });
+        return Err(Error::NotFound {
+            what: "node".into(),
+        });
     }
     Ok(())
 }
@@ -295,13 +338,16 @@ where
         .await
         .map_err(e)?;
     } else {
-        let res = sqlx::query("UPDATE node SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
-            .bind(id)
-            .execute(exec)
-            .await
-            .map_err(e)?;
+        let res =
+            sqlx::query("UPDATE node SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
+                .bind(id)
+                .execute(exec)
+                .await
+                .map_err(e)?;
         if res.rows_affected() == 0 {
-            return Err(Error::NotFound { what: "node".into() });
+            return Err(Error::NotFound {
+                what: "node".into(),
+            });
         }
     }
     Ok(())
@@ -315,15 +361,19 @@ pub async fn lock_node<'e, E>(exec: E, node_id: Id) -> vctx_core::Result<i32>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query("SELECT head_version FROM node WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
-        .bind(node_id)
-        .fetch_optional(exec)
-        .await
-        .map_err(e)?;
+    let row = sqlx::query(
+        "SELECT head_version FROM node WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(node_id)
+    .fetch_optional(exec)
+    .await
+    .map_err(e)?;
     let Some(row) = row else {
-        return Err(Error::NotFound { what: "file".into() });
+        return Err(Error::NotFound {
+            what: "file".into(),
+        });
     };
-    Ok(row.try_get::<i32, _>("head_version").map_err(e)?)
+    row.try_get::<i32, _>("head_version").map_err(e)
 }
 
 /// Append a new content version and move the head pointer.
@@ -333,25 +383,28 @@ pub async fn insert_version(
     version: i32,
     body: &str,
     change_id: Id,
-) -> vctx_core::Result<()>
-{
+) -> vctx_core::Result<()> {
     use sha2::{Digest, Sha256};
     let sha = hex::encode(Sha256::digest(body.as_bytes()));
-    sqlx::query("INSERT INTO file_content (node_id, version, body, sha256) VALUES ($1, $2, $3, $4)")
-        .bind(node_id)
-        .bind(version)
-        .bind(body)
-        .bind(&sha)
-        .execute(&mut *conn)
-        .await
-        .map_err(e)?;
-    sqlx::query("UPDATE node SET head_version = $2, last_change_id = $3, updated_at = now() WHERE id = $1")
-        .bind(node_id)
-        .bind(version)
-        .bind(change_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(e)?;
+    sqlx::query(
+        "INSERT INTO file_content (node_id, version, body, sha256) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(node_id)
+    .bind(version)
+    .bind(body)
+    .bind(&sha)
+    .execute(&mut *conn)
+    .await
+    .map_err(e)?;
+    sqlx::query(
+        "UPDATE node SET head_version = $2, last_change_id = $3, updated_at = now() WHERE id = $1",
+    )
+    .bind(node_id)
+    .bind(version)
+    .bind(change_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(e)?;
     Ok(())
 }
 
@@ -381,7 +434,9 @@ where
     }
     .map_err(e)?;
     let Some(row) = row else {
-        return Err(Error::NotFound { what: "file content".into() });
+        return Err(Error::NotFound {
+            what: "file content".into(),
+        });
     };
     Ok((
         row.try_get::<i32, _>("version").map_err(e)?,

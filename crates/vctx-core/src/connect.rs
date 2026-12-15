@@ -66,6 +66,9 @@ pub trait Connector: Send + Sync {
     /// from the beginning). Returns the fresh cursor to persist afterwards —
     /// even on partial success the engine stores what `poll` returned, so
     /// cursors must be monotone and idempotent to replay.
-    async fn poll(&self, config: &serde_json::Value, cursor: &str)
-        -> ConnectorResult<(Vec<Item>, String)>;
+    async fn poll(
+        &self,
+        config: &serde_json::Value,
+        cursor: &str,
+    ) -> ConnectorResult<(Vec<Item>, String)>;
 }

@@ -79,7 +79,10 @@ impl FastEmbedder {
     pub fn new(spec: ModelSpec) -> Result<Self, Error> {
         let inner = TextEmbedding::try_new(TextInitOptions::new(spec.model.clone()))
             .map_err(|e| Error::Backend(format!("loading {}: {e}", spec.id)))?;
-        Ok(Self { inner: Mutex::new(inner), spec })
+        Ok(Self {
+            inner: Mutex::new(inner),
+            spec,
+        })
     }
 }
 

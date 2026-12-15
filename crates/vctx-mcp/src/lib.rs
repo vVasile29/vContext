@@ -11,13 +11,13 @@
 //! stateless (no session pinning), so every request carries its own
 //! principal and revocation is immediate.
 
+use rmcp::tool_router;
 #[allow(deprecated)]
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerInfo},
     schemars, tool, tool_handler, ErrorData, ServerHandler,
 };
-use rmcp::tool_router;
 use serde::Deserialize;
 use vctx_core::Principal;
 use vctx_db::services::{EditInput, Services, WriteOutcome};
@@ -148,14 +148,20 @@ pub struct RejectParams {
 #[tool_router]
 impl VctxMcp {
     pub fn new(services: Services, principal: Principal) -> Self {
-        Self { services, principal, tool_router: Self::tool_router() }
+        Self {
+            services,
+            principal,
+            tool_router: Self::tool_router(),
+        }
     }
 
     async fn resolve(&self, target: &str) -> vctx_core::Result<vctx_core::Node> {
         if let Ok(id) = uuid::Uuid::parse_str(target) {
             self.services.get_node(&self.principal, id).await
         } else {
-            self.services.get_node_by_path(&self.principal, target).await
+            self.services
+                .get_node_by_path(&self.principal, target)
+                .await
         }
     }
 
@@ -185,7 +191,11 @@ impl VctxMcp {
             },
             None => None,
         };
-        match self.services.list_children(&self.principal, parent.as_ref().map(|n| n.id)).await {
+        match self
+            .services
+            .list_children(&self.principal, parent.as_ref().map(|n| n.id))
+            .await
+        {
             Ok(children) => {
                 let mut out = String::new();
                 for c in children {
@@ -252,7 +262,11 @@ impl VctxMcp {
     )]
     async fn update_file(
         &self,
-        Parameters(UpdateParams { path_or_id, content, base_version }): Parameters<UpdateParams>,
+        Parameters(UpdateParams {
+            path_or_id,
+            content,
+            base_version,
+        }): Parameters<UpdateParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let node = match self.resolve(&path_or_id).await {
             Ok(n) => n,
@@ -291,7 +305,12 @@ impl VctxMcp {
     )]
     async fn search_context(
         &self,
-        Parameters(SearchParams { query, mode, scope, limit }): Parameters<SearchParams>,
+        Parameters(SearchParams {
+            query,
+            mode,
+            scope,
+            limit,
+        }): Parameters<SearchParams>,
     ) -> Result<String, ErrorData> {
         let mode = match mode.as_deref().unwrap_or("hybrid") {
             "keyword" => vctx_core::SearchMode::Keyword,
@@ -301,7 +320,13 @@ impl VctxMcp {
         };
         match self
             .services
-            .search(&self.principal, mode, &query, scope.as_deref(), limit.unwrap_or(10).min(50))
+            .search(
+                &self.principal,
+                mode,
+                &query,
+                scope.as_deref(),
+                limit.unwrap_or(10).min(50),
+            )
             .await
         {
             Ok(hits) => {
@@ -338,9 +363,13 @@ impl VctxMcp {
                 "create" => vctx_core::EditKind::Create,
                 "replace" => vctx_core::EditKind::Replace,
                 "delete" => vctx_core::EditKind::Delete,
-                other => return fail(format!("unknown edit kind `{other}` (use create|replace|delete)")),
+                other => {
+                    return fail(format!(
+                        "unknown edit kind `{other}` (use create|replace|delete)"
+                    ))
+                }
             };
-            let node_id = match e.node_id.as_deref().map(|s| uuid::Uuid::parse_str(s)) {
+            let node_id = match e.node_id.as_deref().map(uuid::Uuid::parse_str) {
                 Some(Ok(id)) => Some(id),
                 Some(Err(_)) => return fail(format!("node_id is not a uuid: {:?}", e.node_id)),
                 None => None,
@@ -353,7 +382,11 @@ impl VctxMcp {
                 proposed_body: e.body,
             });
         }
-        match self.services.propose_change(&self.principal, &note, inputs).await {
+        match self
+            .services
+            .propose_change(&self.principal, &note, inputs)
+            .await
+        {
             Ok(c) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "change {} proposed, awaiting review",
                 c.id
@@ -373,7 +406,9 @@ impl VctxMcp {
         let status = match p.status.as_deref() {
             Some(s) => match vctx_core::ChangeStatus::parse(s) {
                 Some(s) => Some(s),
-                None => return fail_txt("status must be awaitingReviewer|applied|rejected|conflicted"),
+                None => {
+                    return fail_txt("status must be awaitingReviewer|applied|rejected|conflicted")
+                }
             },
             None => None,
         };
@@ -398,7 +433,9 @@ impl VctxMcp {
         }
     }
 
-    #[tool(description = "Accept a change under review (applies all its edits atomically). Requires reviewer intent.")]
+    #[tool(
+        description = "Accept a change under review (applies all its edits atomically). Requires reviewer intent."
+    )]
     async fn accept_change(
         &self,
         Parameters(ChangeIdParams { id }): Parameters<ChangeIdParams>,
@@ -424,7 +461,11 @@ impl VctxMcp {
         let Ok(uuid) = uuid::Uuid::parse_str(&id) else {
             return fail("id must be a full change uuid");
         };
-        match self.services.reject_change(&self.principal, uuid, Some(&reason)).await {
+        match self
+            .services
+            .reject_change(&self.principal, uuid, Some(&reason))
+            .await
+        {
             Ok(c) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "change {} → {}",
                 c.id,
@@ -476,7 +517,9 @@ impl VctxMcp {
         Parameters(ContextParams { path }): Parameters<ContextParams>,
     ) -> Result<String, ErrorData> {
         match self.services.folder_context(&self.principal, &path).await {
-            Ok(ctx) if ctx.trim().is_empty() => Ok("(no .context.md guidance for this path)".into()),
+            Ok(ctx) if ctx.trim().is_empty() => {
+                Ok("(no .context.md guidance for this path)".into())
+            }
             Ok(ctx) => Ok(ctx),
             Err(e) => Err(fail_err(e)),
         }

@@ -70,17 +70,30 @@ impl Services {
     /// Workspace baseline for the acting principal (absent row ⇒ Full/owner).
     async fn baseline(&self, p: &Principal) -> vctx_core::Result<Level> {
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::baseline(&mut *conn, p.workspace_id, p.kind.as_str(), p.key_id).await
+        acl::baseline(&mut conn, p.workspace_id, p.kind.as_str(), p.key_id).await
     }
 
     /// Effective access level of the acting key on a node.
     async fn level(&self, p: &Principal, node_id: Id) -> vctx_core::Result<Level> {
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::effective(&mut *conn, p.workspace_id, p.kind.as_str(), p.key_id, node_id).await
+        acl::effective(
+            &mut conn,
+            p.workspace_id,
+            p.kind.as_str(),
+            p.key_id,
+            node_id,
+        )
+        .await
     }
 
     /// Require `min` on an existing node.
-    async fn require(&self, p: &Principal, node_id: Id, min: Level, path: &str) -> vctx_core::Result<()> {
+    async fn require(
+        &self,
+        p: &Principal,
+        node_id: Id,
+        min: Level,
+        path: &str,
+    ) -> vctx_core::Result<()> {
         let level = self.level(p, node_id).await?;
         acl::guard(level, path, min)
     }
@@ -89,12 +102,21 @@ impl Services {
     /// yet): full/edit baseline passes anywhere; otherwise the deepest
     /// existing ancestor must carry the level, which covers the newly
     /// created chain below it because grants widen downward.
-    async fn require_create(&self, p: &Principal, min: Level, parent_path: &str) -> vctx_core::Result<()> {
+    async fn require_create(
+        &self,
+        p: &Principal,
+        min: Level,
+        parent_path: &str,
+    ) -> vctx_core::Result<()> {
         let base = self.baseline(p).await?;
         if base >= min {
             return Ok(());
         }
-        let shown = if parent_path.is_empty() { "/" } else { parent_path };
+        let shown = if parent_path.is_empty() {
+            "/"
+        } else {
+            parent_path
+        };
         let segs = nodes::split_path(parent_path);
         for i in (0..segs.len()).rev() {
             let prefix = segs[..=i].join("/");
@@ -125,12 +147,16 @@ impl Services {
 
     pub async fn init_first_workspace(&self, req: &InitRequest) -> vctx_core::Result<InitResponse> {
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let resp = keys::bootstrap_first(&mut *tx, req).await?;
+        let resp = keys::bootstrap_first(&mut tx, req).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(resp)
     }
 
-    pub async fn create_api_key(&self, p: &Principal, name: &str) -> vctx_core::Result<(Id, String)> {
+    pub async fn create_api_key(
+        &self,
+        p: &Principal,
+        name: &str,
+    ) -> vctx_core::Result<(Id, String)> {
         self.require_owner(p, "creating API keys").await?;
         keys::create_key(self.db.pool(), p.workspace_id, name).await
     }
@@ -154,8 +180,15 @@ impl Services {
                 return Err(Error::Invalid("grants address folders".into()));
             }
         }
-        acl::grant(&mut *tx, p.workspace_id, PrincipalKind::ApiKey.as_str(), key_id, node_id, level)
-            .await?;
+        acl::grant(
+            &mut tx,
+            p.workspace_id,
+            PrincipalKind::ApiKey.as_str(),
+            key_id,
+            node_id,
+            level,
+        )
+        .await?;
         tx.commit().await.map_err(crate::err::e)?;
         tracing::info!(key = %key_id, level = level.as_str(), node = ?node_id, "access granted");
         Ok(())
@@ -171,7 +204,8 @@ impl Services {
     ) -> vctx_core::Result<bool> {
         self.require_owner(p, "revoking access").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let removed = acl::revoke(&mut *tx, PrincipalKind::ApiKey.as_str(), key_id, node_id).await?;
+        let removed =
+            acl::revoke(&mut tx, PrincipalKind::ApiKey.as_str(), key_id, node_id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(removed)
     }
@@ -184,7 +218,13 @@ impl Services {
     ) -> vctx_core::Result<Vec<(String, String)>> {
         self.require_owner(p, "listing access").await?;
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::list_grants(&mut *conn, p.workspace_id, PrincipalKind::ApiKey.as_str(), key_id).await
+        acl::list_grants(
+            &mut conn,
+            p.workspace_id,
+            PrincipalKind::ApiKey.as_str(),
+            key_id,
+        )
+        .await
     }
 
     // ------------------------------------------------------------------ tree
@@ -192,10 +232,14 @@ impl Services {
     pub async fn create_folder(&self, p: &Principal, path: &str) -> vctx_core::Result<Node> {
         // The chain is created *below* the deepest existing ancestor.
         let segs = nodes::split_path(path);
-        let ancestor_path = if segs.len() > 1 { segs[..segs.len() - 1].join("/") } else { String::new() };
+        let ancestor_path = if segs.len() > 1 {
+            segs[..segs.len() - 1].join("/")
+        } else {
+            String::new()
+        };
         self.require_create(p, Level::Edit, &ancestor_path).await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let node = nodes::ensure_folder_chain(&mut *tx, p.workspace_id, path).await?;
+        let node = nodes::ensure_folder_chain(&mut tx, p.workspace_id, path).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(node)
     }
@@ -236,9 +280,16 @@ impl Services {
         let parent = if parent_path.is_empty() {
             None
         } else {
-            Some(nodes::ensure_folder_chain(&mut **tx, p.workspace_id, &parent_path).await?)
+            Some(nodes::ensure_folder_chain(tx, p.workspace_id, &parent_path).await?)
         };
-        if sibling_exists(&mut *tx, p.workspace_id, parent.as_ref().map(|n| n.id), name).await? {
+        if sibling_exists(
+            &mut *tx,
+            p.workspace_id,
+            parent.as_ref().map(|n| n.id),
+            name,
+        )
+        .await?
+        {
             return Err(Error::Conflict(format!("`{path}` already exists")));
         }
 
@@ -268,14 +319,23 @@ impl Services {
 
         if status == ChangeStatus::Applied {
             let node_id = apply_edit(&mut *tx, p.workspace_id, self.embedder(), &edit).await?;
-            let node = nodes::get_by_id(&mut **tx, p.workspace_id, node_id.expect("create yields id")).await?;
+            let node = nodes::get_by_id(
+                &mut **tx,
+                p.workspace_id,
+                node_id.expect("create yields id"),
+            )
+            .await?;
             return Ok((
-                changes::get_with_edits(&mut **tx, p.workspace_id, change_id).await?.0,
+                changes::get_with_edits(tx, p.workspace_id, change_id)
+                    .await?
+                    .0,
                 Some(node),
             ));
         }
         Ok((
-            changes::get_with_edits(&mut **tx, p.workspace_id, change_id).await?.0,
+            changes::get_with_edits(tx, p.workspace_id, change_id)
+                .await?
+                .0,
             None,
         ))
     }
@@ -296,7 +356,11 @@ impl Services {
         }
         self.require(p, file_id, Level::Edit, &node.path).await?;
         let change_id = vctx_core::new_id();
-        let status = if node.protected { ChangeStatus::AwaitingReviewer } else { ChangeStatus::Applied };
+        let status = if node.protected {
+            ChangeStatus::AwaitingReviewer
+        } else {
+            ChangeStatus::Applied
+        };
         changes::insert(&mut *tx, change_id, p.workspace_id, &p.actor, "", status).await?;
         let edit = changes::insert_edit(
             &mut *tx,
@@ -311,14 +375,15 @@ impl Services {
         .await?;
 
         if status == ChangeStatus::AwaitingReviewer {
-            let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, change_id).await?;
+            let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, change_id).await?;
             tx.commit().await.map_err(crate::err::e)?;
             return Ok(WriteOutcome::PendingReview(change));
         }
 
         match apply_edit(&mut tx, p.workspace_id, self.embedder(), &edit).await {
             Ok(_) => {
-                let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, change_id).await?;
+                let (change, _) =
+                    changes::get_with_edits(&mut tx, p.workspace_id, change_id).await?;
                 let node = nodes::get_by_id(&mut *tx, p.workspace_id, file_id).await?;
                 tx.commit().await.map_err(crate::err::e)?;
                 Ok(WriteOutcome::Applied { change, node })
@@ -328,8 +393,15 @@ impl Services {
                 // Live content untouched; the proposal survives as conflicted
                 // and the marked-up merge from `err` goes to the client.
                 let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-                changes::insert(&mut *tx, change_id, p.workspace_id, &p.actor, "", ChangeStatus::Conflicted)
-                    .await?;
+                changes::insert(
+                    &mut *tx,
+                    change_id,
+                    p.workspace_id,
+                    &p.actor,
+                    "",
+                    ChangeStatus::Conflicted,
+                )
+                .await?;
                 changes::insert_edit(
                     &mut *tx,
                     vctx_core::new_id(),
@@ -363,7 +435,11 @@ impl Services {
         Ok(node)
     }
 
-    pub async fn list_children(&self, p: &Principal, parent: Option<Id>) -> vctx_core::Result<Vec<Node>> {
+    pub async fn list_children(
+        &self,
+        p: &Principal,
+        parent: Option<Id>,
+    ) -> vctx_core::Result<Vec<Node>> {
         if let Some(pid) = parent {
             // Reading a folder you cannot see is a NotFound.
             self.require(p, pid, Level::Read, "folder").await?;
@@ -372,7 +448,11 @@ impl Services {
         nodes::list_children(self.db.pool(), p.workspace_id, p.key_id, full, parent).await
     }
 
-    pub async fn get_content(&self, p: &Principal, file_id: Id) -> vctx_core::Result<(Node, String)> {
+    pub async fn get_content(
+        &self,
+        p: &Principal,
+        file_id: Id,
+    ) -> vctx_core::Result<(Node, String)> {
         let node = self.get_node(p, file_id).await?;
         if node.kind != NodeKind::File {
             return Err(Error::Invalid("target is a folder".into()));
@@ -431,7 +511,11 @@ impl Services {
         let node = nodes::get_by_id(&mut *tx, p.workspace_id, id).await?; // visibility + existence
 
         // Protecting is governance: Full. Renaming/moving: Edit here…
-        let min = if protected.is_some() { Level::Full } else { Level::Edit };
+        let min = if protected.is_some() {
+            Level::Full
+        } else {
+            Level::Edit
+        };
         self.require(p, id, min, &node.path).await?;
 
         if let Some(new_name) = name {
@@ -469,19 +553,24 @@ impl Services {
         if node.protected {
             return Err(Error::Conflict("file or folder is protected".into()));
         }
-        if node.kind == NodeKind::Folder && !recursive && nodes::count_live_children(&mut *tx, id).await? > 0 {
-            return Err(Error::Conflict("folder is not empty; send recursive=true".into()));
+        if node.kind == NodeKind::Folder
+            && !recursive
+            && nodes::count_live_children(&mut *tx, id).await? > 0
+        {
+            return Err(Error::Conflict(
+                "folder is not empty; send recursive=true".into(),
+            ));
         }
         if recursive {
             let ids = live_subtree_ids(&mut tx, id).await?;
             nodes::soft_delete(&mut *tx, id, true).await?;
             for nid in ids {
-                index::remove_passages(&mut *tx, nid).await?;
+                index::remove_passages(&mut tx, nid).await?;
             }
         } else {
             nodes::soft_delete(&mut *tx, id, false).await?;
             if node.kind == NodeKind::File {
-                index::remove_passages(&mut *tx, id).await?;
+                index::remove_passages(&mut tx, id).await?;
             }
         }
         tx.commit().await.map_err(crate::err::e)?;
@@ -492,18 +581,30 @@ impl Services {
 
     /// Gate a batch of edits: create needs `min` on the (deepest existing)
     /// parent; replace/delete need `min` on the target itself.
-    async fn gate_edits(&self, p: &Principal, edits: &[EditInput], min: Level) -> vctx_core::Result<()> {
+    async fn gate_edits(
+        &self,
+        p: &Principal,
+        edits: &[EditInput],
+        min: Level,
+    ) -> vctx_core::Result<()> {
         for e in edits {
             match e.kind {
                 EditKind::Create => {
                     let segs = nodes::split_path(e.target_path.trim_matches('/'));
-                    let parent = if segs.len() > 1 { segs[..segs.len() - 1].join("/") } else { String::new() };
+                    let parent = if segs.len() > 1 {
+                        segs[..segs.len() - 1].join("/")
+                    } else {
+                        String::new()
+                    };
                     self.require_create(p, min, &parent).await?;
                 }
                 EditKind::Replace | EditKind::Delete => {
                     let node = match e.node_id {
                         Some(id) => nodes::get_by_id(self.db.pool(), p.workspace_id, id).await?,
-                        None => nodes::get_by_path(self.db.pool(), p.workspace_id, &e.target_path).await?,
+                        None => {
+                            nodes::get_by_path(self.db.pool(), p.workspace_id, &e.target_path)
+                                .await?
+                        }
                     };
                     self.require(p, node.id, min, &node.path).await?;
                 }
@@ -514,7 +615,12 @@ impl Services {
 
     /// Same gate for stored edits (accept path): create edits carry no node
     /// id yet, so their parent subtree carries the check.
-    async fn gate_stored_edits(&self, p: &Principal, edits: &[Edit], min: Level) -> vctx_core::Result<()> {
+    async fn gate_stored_edits(
+        &self,
+        p: &Principal,
+        edits: &[Edit],
+        min: Level,
+    ) -> vctx_core::Result<()> {
         let inputs: Vec<EditInput> = edits
             .iter()
             .map(|e| EditInput {
@@ -535,7 +641,7 @@ impl Services {
             return Ok(());
         }
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        if acl::has_grants(&mut *conn, p.workspace_id, p.kind.as_str(), p.key_id).await? {
+        if acl::has_grants(&mut conn, p.workspace_id, p.kind.as_str(), p.key_id).await? {
             Ok(())
         } else {
             Err(Error::Forbidden("no access to this workspace".into()))
@@ -555,8 +661,15 @@ impl Services {
         self.gate_edits(p, &edits, Level::Edit).await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         let change_id = vctx_core::new_id();
-        changes::insert(&mut *tx, change_id, p.workspace_id, &p.actor, note, ChangeStatus::AwaitingReviewer)
-            .await?;
+        changes::insert(
+            &mut *tx,
+            change_id,
+            p.workspace_id,
+            &p.actor,
+            note,
+            ChangeStatus::AwaitingReviewer,
+        )
+        .await?;
         for e in edits {
             changes::insert_edit(
                 &mut *tx,
@@ -570,20 +683,28 @@ impl Services {
             )
             .await?;
         }
-        let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, change_id).await?;
+        let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, change_id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(change)
     }
 
-    pub async fn list_changes(&self, p: &Principal, status: Option<ChangeStatus>) -> vctx_core::Result<Vec<Change>> {
+    pub async fn list_changes(
+        &self,
+        p: &Principal,
+        status: Option<ChangeStatus>,
+    ) -> vctx_core::Result<Vec<Change>> {
         self.require_review_visible(p).await?;
         changes::list(self.db.pool(), p.workspace_id, status).await
     }
 
-    pub async fn get_change(&self, p: &Principal, id: Id) -> vctx_core::Result<(Change, Vec<Edit>)> {
+    pub async fn get_change(
+        &self,
+        p: &Principal,
+        id: Id,
+    ) -> vctx_core::Result<(Change, Vec<Edit>)> {
         self.require_review_visible(p).await?;
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        changes::get_with_edits(&mut *conn, p.workspace_id, id).await
+        changes::get_with_edits(&mut conn, p.workspace_id, id).await
     }
 
     /// Accept: apply every edit atomically. Accepting *is* the review for
@@ -591,7 +712,7 @@ impl Services {
     /// `conflicted`, live files unchanged.
     pub async fn accept_change(&self, p: &Principal, id: Id) -> vctx_core::Result<Change> {
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let (change, edits) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
+        let (change, edits) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
         match change.status {
             ChangeStatus::AwaitingReviewer | ChangeStatus::Conflicted => {}
             other => {
@@ -608,22 +729,33 @@ impl Services {
                 drop(tx);
                 let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
                 if matches!(err, Error::MergeConflict { .. }) {
-                    changes::set_status(&mut *tx, id, ChangeStatus::Conflicted, Some("merge conflict")).await?;
+                    changes::set_status(
+                        &mut *tx,
+                        id,
+                        ChangeStatus::Conflicted,
+                        Some("merge conflict"),
+                    )
+                    .await?;
                     tx.commit().await.map_err(crate::err::e)?;
                 }
                 return Err(err);
             }
         }
         changes::set_status(&mut *tx, id, ChangeStatus::Applied, None).await?;
-        let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
+        let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         tracing::info!(change = %id, actor = %p.actor, "change accepted");
         Ok(change)
     }
 
-    pub async fn reject_change(&self, p: &Principal, id: Id, reason: Option<&str>) -> vctx_core::Result<Change> {
+    pub async fn reject_change(
+        &self,
+        p: &Principal,
+        id: Id,
+        reason: Option<&str>,
+    ) -> vctx_core::Result<Change> {
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let (change, edits) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
+        let (change, edits) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
         match change.status {
             ChangeStatus::AwaitingReviewer | ChangeStatus::Conflicted => {}
             other => {
@@ -635,7 +767,7 @@ impl Services {
         }
         self.gate_stored_edits(p, &edits, Level::Full).await?;
         changes::set_status(&mut *tx, id, ChangeStatus::Rejected, reason).await?;
-        let (change, _) = changes::get_with_edits(&mut *tx, p.workspace_id, id).await?;
+        let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(change)
     }
@@ -664,14 +796,26 @@ impl Services {
         }
         let target = nodes::split_path(target_path.trim_matches('/')).join("/");
         if target.is_empty() {
-            return Err(Error::Invalid("targetPath must be a folder inside the workspace".into()));
+            return Err(Error::Invalid(
+                "targetPath must be a folder inside the workspace".into(),
+            ));
         }
         let id = vctx_core::new_id();
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let folder = nodes::ensure_folder_chain(&mut *tx, p.workspace_id, &target).await?;
-        let src =
-            sources::insert(&mut *tx, id, p.workspace_id, name, connector, config, &target, mode, schedule_secs, folder.id)
-                .await?;
+        let folder = nodes::ensure_folder_chain(&mut tx, p.workspace_id, &target).await?;
+        let src = sources::insert(
+            &mut tx,
+            id,
+            p.workspace_id,
+            name,
+            connector,
+            config,
+            &target,
+            mode,
+            schedule_secs,
+            folder.id,
+        )
+        .await?;
         tx.commit().await.map_err(crate::err::e)?;
         tracing::info!(source = %id, connector, target, "source registered");
         Ok(src)
@@ -693,7 +837,7 @@ impl Services {
     pub async fn delete_source(&self, p: &Principal, id: Id) -> vctx_core::Result<()> {
         self.require_owner(p, "deleting sources").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        sources::delete(&mut *tx, p.workspace_id, id).await?;
+        sources::delete(&mut tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(())
     }
@@ -762,11 +906,16 @@ impl Services {
     ) -> vctx_core::Result<WriteOutcome> {
         let name = name.trim().trim_end_matches(".md");
         if name.is_empty() || name.contains('/') || name.contains(".\\") {
-            return Err(Error::Invalid("skill name must be a single path segment".into()));
+            return Err(Error::Invalid(
+                "skill name must be a single path segment".into(),
+            ));
         }
         let path = format!("{}/{}.md", skill::SKILLS_DIR, name);
         match self.get_node_by_path(p, &path).await {
-            Ok(node) => self.put_content(p, node.id, content, Some(node.version)).await,
+            Ok(node) => {
+                self.put_content(p, node.id, content, Some(node.version))
+                    .await
+            }
             Err(Error::NotFound { .. }) => {
                 // Ensure the skills folder exists, then create the file.
                 self.create_folder(p, skill::SKILLS_DIR).await?;
@@ -814,14 +963,19 @@ impl Services {
         scope: Option<&str>,
         limit: usize,
     ) -> vctx_core::Result<Vec<SearchHit>> {
-        let req = SearchRequest { mode, query, scope, limit };
+        let req = SearchRequest {
+            mode,
+            query,
+            scope,
+            limit,
+        };
         search::search(&self.db, p, &req, self.embedder()).await
     }
 
     pub async fn reindex(&self, p: &Principal) -> vctx_core::Result<u64> {
         self.require_owner(p, "reindexing").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let n = index::reindex_workspace(&mut *tx, p.workspace_id, self.embedder()).await?;
+        let n = index::reindex_workspace(&mut tx, p.workspace_id, self.embedder()).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(n)
     }
@@ -855,17 +1009,30 @@ async fn apply_edit(
             let parent = if parent_path.is_empty() {
                 None
             } else {
-                Some(nodes::ensure_folder_chain(&mut **tx, ws, &parent_path).await?)
+                Some(nodes::ensure_folder_chain(tx, ws, &parent_path).await?)
             };
             if sibling_exists(&mut *tx, ws, parent.as_ref().map(|n| n.id), name).await? {
                 return Err(Error::Conflict(format!("`{path}` already exists")));
             }
-            let node_id = nodes::insert(&mut **tx, ws, NodeKind::File, name, parent.map(|n| n.id)).await?;
-            nodes::insert_version(&mut **tx, node_id, 1, edit.proposed_body.as_deref().unwrap_or(""), edit.change_id)
-                .await?;
+            let node_id =
+                nodes::insert(&mut **tx, ws, NodeKind::File, name, parent.map(|n| n.id)).await?;
+            nodes::insert_version(
+                tx,
+                node_id,
+                1,
+                edit.proposed_body.as_deref().unwrap_or(""),
+                edit.change_id,
+            )
+            .await?;
             changes::update_edit_node(&mut **tx, edit.id, node_id).await?;
-            index::sync_file(&mut **tx, ws, node_id, edit.proposed_body.as_deref().unwrap_or(""), embedder)
-                .await?;
+            index::sync_file(
+                tx,
+                ws,
+                node_id,
+                edit.proposed_body.as_deref().unwrap_or(""),
+                embedder,
+            )
+            .await?;
             Ok(Some(node_id))
         }
         EditKind::Replace => {
@@ -887,8 +1054,8 @@ async fn apply_edit(
                 _ => proposed,
             };
 
-            nodes::insert_version(&mut **tx, file_id, head + 1, &new_body, edit.change_id).await?;
-            index::sync_file(&mut **tx, ws, file_id, &new_body, embedder).await?;
+            nodes::insert_version(tx, file_id, head + 1, &new_body, edit.change_id).await?;
+            index::sync_file(tx, ws, file_id, &new_body, embedder).await?;
             Ok(Some(file_id))
         }
         EditKind::Delete => {
@@ -898,7 +1065,7 @@ async fn apply_edit(
             nodes::get_by_id(&mut **tx, ws, file_id).await?;
             nodes::lock_node(&mut **tx, file_id).await?;
             nodes::soft_delete(&mut **tx, file_id, false).await?;
-            index::remove_passages(&mut **tx, file_id).await?;
+            index::remove_passages(tx, file_id).await?;
             Ok(Some(file_id))
         }
     }
@@ -920,7 +1087,7 @@ async fn sibling_exists(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::err::e)?;
-    Ok(row.try_get::<bool, _>("hit").map_err(crate::err::e)?)
+    row.try_get::<bool, _>("hit").map_err(crate::err::e)
 }
 
 async fn live_subtree_ids(
@@ -938,5 +1105,8 @@ async fn live_subtree_ids(
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::err::e)?;
-    Ok(rows.iter().map(|r| r.try_get::<Id, _>("id").unwrap_or_default()).collect())
+    Ok(rows
+        .iter()
+        .map(|r| r.try_get::<Id, _>("id").unwrap_or_default())
+        .collect())
 }

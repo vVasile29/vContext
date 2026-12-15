@@ -166,7 +166,7 @@ pub async fn has_grants(
     .fetch_one(&mut *conn)
     .await
     .map_err(e)?;
-    Ok(row.try_get::<bool, _>("hit").map_err(e)?)
+    row.try_get::<bool, _>("hit").map_err(e)
 }
 
 /// All grants for a key: (path_or_workspace, level).
@@ -227,7 +227,9 @@ pub const READABLE_PRED: &str = "($3::bool OR n.id IN (SELECT id FROM readable))
 /// read access *hides* (not found), insufficient write shows as forbidden.
 pub fn guard(level: Level, node_path: &str, min: Level) -> vctx_core::Result<()> {
     if level < Level::Read {
-        return Err(Error::NotFound { what: format!("`{node_path}`") });
+        return Err(Error::NotFound {
+            what: format!("`{node_path}`"),
+        });
     }
     if level < min {
         return Err(Error::Forbidden(format!(

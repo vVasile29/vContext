@@ -24,7 +24,9 @@ impl Registry {
         let mut m: HashMap<&'static str, Arc<dyn Connector>> = HashMap::new();
         m.insert(fs::FsConnector.name(), Arc::new(fs::FsConnector));
         m.insert(git::GitConnector.name(), Arc::new(git::GitConnector));
-        Self { by_name: Arc::new(m) }
+        Self {
+            by_name: Arc::new(m),
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Connector>> {
@@ -42,7 +44,10 @@ impl Registry {
 /// slurping binaries into passages helps nobody.
 pub(crate) fn is_markdown(path: &Path) -> bool {
     matches!(
-        path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
         Some("md") | Some("markdown")
     )
 }
@@ -53,12 +58,16 @@ pub(crate) fn collect_markdown(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let p = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if p.is_dir() {
-                if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "vendor") {
+                if name.starts_with('.')
+                    || matches!(name.as_str(), "node_modules" | "target" | "vendor")
+                {
                     continue;
                 }
                 stack.push(p);

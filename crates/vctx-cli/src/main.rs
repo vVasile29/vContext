@@ -10,10 +10,19 @@ use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(name = "vctx", version, about = "vContext — a context repository for humans and agents")]
+#[command(
+    name = "vctx",
+    version,
+    about = "vContext — a context repository for humans and agents"
+)]
 struct Cli {
     /// Server base URL, e.g. http://localhost:8080
-    #[arg(long, env = "VCTX_SERVER", default_value = "http://localhost:8080", global = true)]
+    #[arg(
+        long,
+        env = "VCTX_SERVER",
+        default_value = "http://localhost:8080",
+        global = true
+    )]
     server: String,
     /// API key (vctx_live_...)
     #[arg(long, env = "VCTX_KEY", global = true)]
@@ -33,13 +42,9 @@ enum Cmd {
         key_name: String,
     },
     /// List the tree (default: root)
-    Ls {
-        path: Option<String>,
-    },
+    Ls { path: Option<String> },
     /// Print a file's markdown
-    Cat {
-        target: String,
-    },
+    Cat { target: String },
     /// Create or replace a file. `--from -` reads stdin.
     Put {
         path: String,
@@ -50,9 +55,7 @@ enum Cmd {
         replace: bool,
     },
     /// Create a folder (parents created as needed)
-    Mkdir {
-        path: String,
-    },
+    Mkdir { path: String },
     /// Delete a file or (with -r) a folder subtree
     Rm {
         target: String,
@@ -66,9 +69,7 @@ enum Cmd {
         off: bool,
     },
     /// Show version history of a file
-    History {
-        target: String,
-    },
+    History { target: String },
     /// Hybrid search (modes: hybrid|keyword|vector|regex)
     Search {
         query: String,
@@ -100,9 +101,7 @@ enum Cmd {
         cmd: SkillsCmd,
     },
     /// Print the .context.md instruction chain for a path
-    Context {
-        path: String,
-    },
+    Context { path: String },
     /// Rebuild the search index for all files
     Reindex,
     /// MCP-over-stdio bridge: speak MCP on stdin/stdout, forward to the
@@ -119,13 +118,9 @@ enum ChangesCmd {
         status: Option<String>,
     },
     /// Show a change and its edits (full uuid or short prefix)
-    Show {
-        id: String,
-    },
+    Show { id: String },
     /// Accept a change (applies all edits atomically)
-    Accept {
-        id: String,
-    },
+    Accept { id: String },
     /// Reject a change
     Reject {
         id: String,
@@ -137,9 +132,7 @@ enum ChangesCmd {
 #[derive(Subcommand)]
 enum KeyCmd {
     /// Create an additional API key (owner access required)
-    Add {
-        name: String,
-    },
+    Add { name: String },
     /// List keys: ids address grants, plaintext is never shown again
     List,
     /// Grant a key access to a folder subtree; omit --path to set its baseline
@@ -188,13 +181,9 @@ enum SourceCmd {
     /// List sources and their last run status
     List,
     /// Run a sync now (by name or id/prefix)
-    Sync {
-        source: String,
-    },
+    Sync { source: String },
     /// Remove a source (its imported files stay; its access grants are revoked)
-    Rm {
-        source: String,
-    },
+    Rm { source: String },
 }
 
 #[derive(Subcommand)]
@@ -202,9 +191,7 @@ enum SkillsCmd {
     /// List published skills
     List,
     /// Print a skill's instructions
-    Get {
-        name: String,
-    },
+    Get { name: String },
     /// Create or replace a skill file (`--from -` reads stdin)
     Publish {
         name: String,
@@ -222,7 +209,10 @@ struct Api {
 impl Api {
     fn new(base: &str, key: Option<String>) -> Self {
         Self {
-            http: Client::builder().timeout(Duration::from_secs(30)).build().unwrap(),
+            http: Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap(),
             base: base.trim_end_matches('/').to_string(),
             key,
         }
@@ -236,12 +226,20 @@ impl Api {
         Ok(r)
     }
 
-    async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
         let mut r = self.req(method, path)?;
         if let Some(b) = body {
             r = r.json(&b);
         }
-        let resp = r.send().await.context("request failed — is the server up?")?;
+        let resp = r
+            .send()
+            .await
+            .context("request failed — is the server up?")?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -259,7 +257,9 @@ impl Api {
     /// Resolve a CLI target (path or uuid) to a node.
     async fn resolve(&self, target: &str) -> Result<Value> {
         if let Ok(id) = Uuid::parse_str(target) {
-            return self.call(reqwest::Method::GET, &format!("/v1/nodes/{id}"), None).await;
+            return self
+                .call(reqwest::Method::GET, &format!("/v1/nodes/{id}"), None)
+                .await;
         }
         self.call(
             reqwest::Method::GET,
@@ -327,7 +327,9 @@ impl Api {
         let srcs = v.as_array().cloned().unwrap_or_default();
         let by_name: Vec<&Value> = srcs.iter().filter(|s| s["name"] == target).collect();
         if by_name.len() == 1 {
-            return Ok(Uuid::parse_str(by_name[0]["id"].as_str().unwrap_or_default())?);
+            return Ok(Uuid::parse_str(
+                by_name[0]["id"].as_str().unwrap_or_default(),
+            )?);
         }
         let hits: Vec<String> = srcs
             .iter()
@@ -337,7 +339,9 @@ impl Api {
         match hits.len() {
             0 => Err(anyhow!("no source named or id-prefixed `{target}`")),
             1 => Ok(Uuid::parse_str(&hits[0])?),
-            n => Err(anyhow!("`{target}` matches {n} sources — use the name or more characters")),
+            n => Err(anyhow!(
+                "`{target}` matches {n} sources — use the name or more characters"
+            )),
         }
     }
 }
@@ -363,8 +367,16 @@ fn print_tree(v: &Value) {
     if let Some(children) = v["children"].as_array() {
         for c in children {
             let kind = if c["kind"] == "folder" { "d" } else { "-" };
-            let prot = if c["protected"].as_bool().unwrap_or(false) { "*" } else { " " };
-            println!("  {kind}{prot} {:>8}  {}", c["version"].as_i64().unwrap_or(0), c["name"].as_str().unwrap_or("?"));
+            let prot = if c["protected"].as_bool().unwrap_or(false) {
+                "*"
+            } else {
+                " "
+            };
+            println!(
+                "  {kind}{prot} {:>8}  {}",
+                c["version"].as_i64().unwrap_or(0),
+                c["name"].as_str().unwrap_or("?")
+            );
         }
     }
 }
@@ -375,7 +387,10 @@ async fn main() -> Result<()> {
     let api = Api::new(&cli.server, cli.key.clone());
 
     match cli.cmd {
-        Cmd::Init { workspace, key_name } => {
+        Cmd::Init {
+            workspace,
+            key_name,
+        } => {
             let v = api
                 .call(
                     reqwest::Method::POST,
@@ -383,22 +398,38 @@ async fn main() -> Result<()> {
                     Some(json!({ "workspace": workspace, "keyName": key_name })),
                 )
                 .await?;
-            println!("workspace id : {}", v["workspaceId"].as_str().unwrap_or("?"));
+            println!(
+                "workspace id : {}",
+                v["workspaceId"].as_str().unwrap_or("?")
+            );
             println!("key name     : {}", v["keyName"].as_str().unwrap_or("?"));
-            println!("API key      : {}  (shown once — store it now)", v["plaintextKey"].as_str().unwrap_or("?"));
+            println!(
+                "API key      : {}  (shown once — store it now)",
+                v["plaintextKey"].as_str().unwrap_or("?")
+            );
         }
         Cmd::Ls { path } => {
-            let q = path.map(|p| format!("?path={}", urlenc(&p))).unwrap_or_default();
-            let v = api.call(reqwest::Method::GET, &format!("/v1/tree{q}"), None).await?;
+            let q = path
+                .map(|p| format!("?path={}", urlenc(&p)))
+                .unwrap_or_default();
+            let v = api
+                .call(reqwest::Method::GET, &format!("/v1/tree{q}"), None)
+                .await?;
             print_tree(&v);
         }
         Cmd::Cat { target } => {
             let node = api.resolve(&target).await?;
             let id = node["id"].as_str().context("no id")?;
-            let v = api.call(reqwest::Method::GET, &format!("/v1/files/{id}"), None).await?;
+            let v = api
+                .call(reqwest::Method::GET, &format!("/v1/files/{id}"), None)
+                .await?;
             print!("{}", v["content"].as_str().unwrap_or(""));
         }
-        Cmd::Put { path, from, replace } => {
+        Cmd::Put {
+            path,
+            from,
+            replace,
+        } => {
             let content = match from.as_deref() {
                 Some("-") => {
                     use std::io::Read;
@@ -436,8 +467,18 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Mkdir { path } => {
-            let v = api.call(reqwest::Method::POST, "/v1/folders", Some(json!({ "path": path }))).await?;
-            println!("folder {} created ({})", v["path"].as_str().unwrap_or("?"), short(v["id"].as_str().unwrap_or("")));
+            let v = api
+                .call(
+                    reqwest::Method::POST,
+                    "/v1/folders",
+                    Some(json!({ "path": path })),
+                )
+                .await?;
+            println!(
+                "folder {} created ({})",
+                v["path"].as_str().unwrap_or("?"),
+                short(v["id"].as_str().unwrap_or(""))
+            );
         }
         Cmd::Rm { target, recursive } => {
             let node = api.resolve(&target).await?;
@@ -459,12 +500,26 @@ async fn main() -> Result<()> {
                 Some(json!({ "protected": !off })),
             )
             .await?;
-            println!("{} {}", target, if off { "unprotected" } else { "protected — changes now require review" });
+            println!(
+                "{} {}",
+                target,
+                if off {
+                    "unprotected"
+                } else {
+                    "protected — changes now require review"
+                }
+            );
         }
         Cmd::History { target } => {
             let node = api.resolve(&target).await?;
             let id = node["id"].as_str().context("no id")?;
-            let v = api.call(reqwest::Method::GET, &format!("/v1/files/{id}/history"), None).await?;
+            let v = api
+                .call(
+                    reqwest::Method::GET,
+                    &format!("/v1/files/{id}/history"),
+                    None,
+                )
+                .await?;
             if let Some(vs) = v["versions"].as_array() {
                 for ver in vs {
                     println!(
@@ -476,19 +531,30 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Search { query, mode, scope, limit } => {
+        Cmd::Search {
+            query,
+            mode,
+            scope,
+            limit,
+        } => {
             let mut body = json!({ "mode": mode, "query": query, "limit": limit });
             if let Some(s) = scope {
                 body["scope"] = json!(s);
             }
-            let v = api.call(reqwest::Method::POST, "/v1/search", Some(body)).await?;
+            let v = api
+                .call(reqwest::Method::POST, "/v1/search", Some(body))
+                .await?;
             let results = v["results"].as_array().cloned().unwrap_or_default();
             if results.is_empty() {
                 println!("no results");
             }
             for (i, h) in results.iter().enumerate() {
                 let text = h["text"].as_str().unwrap_or("");
-                let snip: String = text.chars().take(100).collect::<String>().replace('\n', " ");
+                let snip: String = text
+                    .chars()
+                    .take(100)
+                    .collect::<String>()
+                    .replace('\n', " ");
                 println!(
                     "{:>2}. [{}] {}  ({:.4})",
                     i + 1,
@@ -505,7 +571,9 @@ async fn main() -> Result<()> {
         Cmd::Changes { cmd } => match cmd {
             ChangesCmd::List { status } => {
                 let q = status.map(|s| format!("?status={s}")).unwrap_or_default();
-                let v = api.call(reqwest::Method::GET, &format!("/v1/changes{q}"), None).await?;
+                let v = api
+                    .call(reqwest::Method::GET, &format!("/v1/changes{q}"), None)
+                    .await?;
                 for c in v.as_array().cloned().unwrap_or_default() {
                     println!(
                         "{}  {:17} {:8}  {}",
@@ -518,7 +586,9 @@ async fn main() -> Result<()> {
             }
             ChangesCmd::Show { id } => {
                 let id = api.resolve_change(&id).await?;
-                let v = api.call(reqwest::Method::GET, &format!("/v1/changes/{id}"), None).await?;
+                let v = api
+                    .call(reqwest::Method::GET, &format!("/v1/changes/{id}"), None)
+                    .await?;
                 let c = &v["change"];
                 println!("change   : {}", c["id"].as_str().unwrap_or("?"));
                 println!("status   : {}", c["status"].as_str().unwrap_or("?"));
@@ -535,8 +605,18 @@ async fn main() -> Result<()> {
             }
             ChangesCmd::Accept { id } => {
                 let id = api.resolve_change(&id).await?;
-                let v = api.call(reqwest::Method::POST, &format!("/v1/changes/{id}/accept"), Some(json!({}))).await?;
-                println!("change {} → {}", short(&id.to_string()), v["status"].as_str().unwrap_or("?"));
+                let v = api
+                    .call(
+                        reqwest::Method::POST,
+                        &format!("/v1/changes/{id}/accept"),
+                        Some(json!({})),
+                    )
+                    .await?;
+                println!(
+                    "change {} → {}",
+                    short(&id.to_string()),
+                    v["status"].as_str().unwrap_or("?")
+                );
             }
             ChangesCmd::Reject { id, reason } => {
                 let id = api.resolve_change(&id).await?;
@@ -547,20 +627,44 @@ async fn main() -> Result<()> {
                         Some(json!({ "reason": reason })),
                     )
                     .await?;
-                println!("change {} → {}", short(&id.to_string()), v["status"].as_str().unwrap_or("?"));
+                println!(
+                    "change {} → {}",
+                    short(&id.to_string()),
+                    v["status"].as_str().unwrap_or("?")
+                );
             }
         },
         Cmd::Key { cmd } => match cmd {
             KeyCmd::Add { name } => {
-                let v = api.call(reqwest::Method::POST, "/v1/keys", Some(json!({ "name": name }))).await?;
-                println!("new key: {}  (shown once)", v["key"].as_str().unwrap_or("?"));
-                println!("its id:  {}  (needed for `vctx key grant`)", v["id"].as_str().unwrap_or("?"));
+                let v = api
+                    .call(
+                        reqwest::Method::POST,
+                        "/v1/keys",
+                        Some(json!({ "name": name })),
+                    )
+                    .await?;
+                println!(
+                    "new key: {}  (shown once)",
+                    v["key"].as_str().unwrap_or("?")
+                );
+                println!(
+                    "its id:  {}  (needed for `vctx key grant`)",
+                    v["id"].as_str().unwrap_or("?")
+                );
             }
             KeyCmd::List => {
                 let v = api.call(reqwest::Method::GET, "/v1/keys", None).await?;
                 for k in v["keys"].as_array().cloned().unwrap_or_default() {
-                    let me = if k["current"].as_bool().unwrap_or(false) { " ← you" } else { "" };
-                    let revoked = if k["revokedAt"].is_null() { "" } else { " [revoked]" };
+                    let me = if k["current"].as_bool().unwrap_or(false) {
+                        " ← you"
+                    } else {
+                        ""
+                    };
+                    let revoked = if k["revokedAt"].is_null() {
+                        ""
+                    } else {
+                        " [revoked]"
+                    };
                     println!(
                         "{}  {:16}{}{}",
                         k["id"].as_str().unwrap_or("?"),
@@ -570,13 +674,19 @@ async fn main() -> Result<()> {
                     );
                 }
             }
-            KeyCmd::Grant { key_ref, path, level } => {
+            KeyCmd::Grant {
+                key_ref,
+                path,
+                level,
+            } => {
                 let key_id = api.resolve_key(&key_ref).await?;
                 let mut body = json!({ "keyId": key_id, "level": level });
                 if let Some(p) = &path {
                     body["path"] = json!(p);
                 }
-                let v = api.call(reqwest::Method::PUT, "/v1/acls", Some(body)).await?;
+                let v = api
+                    .call(reqwest::Method::PUT, "/v1/acls", Some(body))
+                    .await?;
                 println!(
                     "granted {} on {} to key {}",
                     v["level"].as_str().unwrap_or("?"),
@@ -590,10 +700,16 @@ async fn main() -> Result<()> {
                 if let Some(p) = &path {
                     body["path"] = json!(p);
                 }
-                let v = api.call(reqwest::Method::DELETE, "/v1/acls", Some(body)).await?;
+                let v = api
+                    .call(reqwest::Method::DELETE, "/v1/acls", Some(body))
+                    .await?;
                 println!(
                     "{}",
-                    if v["removed"].as_bool().unwrap_or(false) { "grant removed" } else { "no such grant" }
+                    if v["removed"].as_bool().unwrap_or(false) {
+                        "grant removed"
+                    } else {
+                        "no such grant"
+                    }
                 );
             }
             KeyCmd::Access { key_ref } => {
@@ -607,25 +723,41 @@ async fn main() -> Result<()> {
                     .await?;
                 let grants = v["grants"].as_array().cloned().unwrap_or_default();
                 if grants.is_empty() {
-                    println!("key {} has no ACL rows — full workspace access (owner default)", short(&key_id.to_string()));
+                    println!(
+                        "key {} has no ACL rows — full workspace access (owner default)",
+                        short(&key_id.to_string())
+                    );
                 }
                 for g in grants {
-                    println!("{:16}  {}", g["level"].as_str().unwrap_or("?"), g["path"].as_str().unwrap_or("?"));
+                    println!(
+                        "{:16}  {}",
+                        g["level"].as_str().unwrap_or("?"),
+                        g["path"].as_str().unwrap_or("?")
+                    );
                 }
             }
         },
         Cmd::Source { cmd } => match cmd {
-            SourceCmd::Add { name, connector, config, target, mode, schedule } => {
-                let config: Value = serde_json::from_str(&config).context("--config must be valid JSON")?;
-                let v = api.call(
-                    reqwest::Method::POST,
-                    "/v1/sources",
-                    Some(json!({
-                        "name": name, "connector": connector, "config": config,
-                        "targetPath": target, "mode": mode, "scheduleSecs": schedule,
-                    })),
-                )
-                .await?;
+            SourceCmd::Add {
+                name,
+                connector,
+                config,
+                target,
+                mode,
+                schedule,
+            } => {
+                let config: Value =
+                    serde_json::from_str(&config).context("--config must be valid JSON")?;
+                let v = api
+                    .call(
+                        reqwest::Method::POST,
+                        "/v1/sources",
+                        Some(json!({
+                            "name": name, "connector": connector, "config": config,
+                            "targetPath": target, "mode": mode, "scheduleSecs": schedule,
+                        })),
+                    )
+                    .await?;
                 println!(
                     "source {} ({}) → {} every {}s  (id {})",
                     v["name"].as_str().unwrap_or("?"),
@@ -651,7 +783,11 @@ async fn main() -> Result<()> {
             SourceCmd::Sync { source } => {
                 let id = api.resolve_source(&source).await?;
                 let v = api
-                    .call(reqwest::Method::POST, &format!("/v1/sources/{id}/sync"), Some(json!({})))
+                    .call(
+                        reqwest::Method::POST,
+                        &format!("/v1/sources/{id}/sync"),
+                        Some(json!({})),
+                    )
                     .await?;
                 println!(
                     "polled {} → {} created, {} updated, {} deleted, {} parked, {} skipped",
@@ -670,7 +806,8 @@ async fn main() -> Result<()> {
             }
             SourceCmd::Rm { source } => {
                 let id = api.resolve_source(&source).await?;
-                api.call(reqwest::Method::DELETE, &format!("/v1/sources/{id}"), None).await?;
+                api.call(reqwest::Method::DELETE, &format!("/v1/sources/{id}"), None)
+                    .await?;
                 println!("source removed (imported files stay)");
             }
         },
@@ -692,7 +829,11 @@ async fn main() -> Result<()> {
             }
             SkillsCmd::Get { name } => {
                 let v = api
-                    .call(reqwest::Method::GET, &format!("/v1/skills/{}", urlenc(&name)), None)
+                    .call(
+                        reqwest::Method::GET,
+                        &format!("/v1/skills/{}", urlenc(&name)),
+                        None,
+                    )
                     .await?;
                 print!("{}", v["content"].as_str().unwrap_or(""));
             }
@@ -707,14 +848,22 @@ async fn main() -> Result<()> {
                     f => std::fs::read_to_string(f)?,
                 };
                 let v = api
-                    .call(reqwest::Method::POST, "/v1/skills", Some(json!({ "name": name, "content": content })))
+                    .call(
+                        reqwest::Method::POST,
+                        "/v1/skills",
+                        Some(json!({ "name": name, "content": content })),
+                    )
                     .await?;
                 report_write(&v);
             }
         },
         Cmd::Context { path } => {
             let v = api
-                .call(reqwest::Method::GET, &format!("/v1/context?path={}", urlenc(&path)), None)
+                .call(
+                    reqwest::Method::GET,
+                    &format!("/v1/context?path={}", urlenc(&path)),
+                    None,
+                )
                 .await?;
             let ctx = v["context"].as_str().unwrap_or("");
             if ctx.trim().is_empty() {
@@ -724,8 +873,13 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Reindex => {
-            let v = api.call(reqwest::Method::POST, "/v1/admin/reindex", None).await?;
-            println!("reindexed {} files", v["reindexedFiles"].as_i64().unwrap_or(0));
+            let v = api
+                .call(reqwest::Method::POST, "/v1/admin/reindex", None)
+                .await?;
+            println!(
+                "reindexed {} files",
+                v["reindexedFiles"].as_i64().unwrap_or(0)
+            );
         }
         Cmd::Bridge => bridge(&api).await?,
     }
@@ -738,7 +892,10 @@ async fn main() -> Result<()> {
 async fn bridge(api: &Api) -> Result<()> {
     use std::io::{BufRead, Write};
     let http = api.http.clone();
-    let key = api.key.clone().context("bridge requires --key / VCTX_KEY")?;
+    let key = api
+        .key
+        .clone()
+        .context("bridge requires --key / VCTX_KEY")?;
     let url = format!("{}/mcp", api.base);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();

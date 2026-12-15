@@ -56,16 +56,24 @@ impl SyncEngine {
             .map_err(|e| e.to_string())?;
 
         let principal = Services::source_principal(src.workspace_id, src);
-        let mut report = SyncReport { polled: items.len(), ..Default::default() };
+        let mut report = SyncReport {
+            polled: items.len(),
+            ..Default::default()
+        };
 
         for item in &items {
             let Some(path) = import_path(&src.target_path, &item.external_id) else {
                 report.skipped += 1;
-                report.errors.push(format!("skipped unsafe external id `{}`", item.external_id));
+                report
+                    .errors
+                    .push(format!("skipped unsafe external id `{}`", item.external_id));
                 continue;
             };
             match item.action {
-                ItemAction::Upsert => match self.apply_upsert(&principal, &path, &item.body_markdown).await {
+                ItemAction::Upsert => match self
+                    .apply_upsert(&principal, &path, &item.body_markdown)
+                    .await
+                {
                     Ok(outcome) => match outcome {
                         Outcome::Created => report.created += 1,
                         Outcome::Updated => report.updated += 1,
@@ -88,7 +96,11 @@ impl SyncEngine {
         }
 
         let status = summarize(&report);
-        if let Err(err) = self.services.record_source_run(src.id, &new_cursor, &status).await {
+        if let Err(err) = self
+            .services
+            .record_source_run(src.id, &new_cursor, &status)
+            .await
+        {
             tracing::warn!(source = %src.id, error = %err, "could not record sync run");
         }
         tracing::info!(source = %src.name, polled = report.polled, created = report.created,
@@ -103,13 +115,21 @@ impl SyncEngine {
         body: &str,
     ) -> vctx_core::Result<Outcome> {
         match self.services.get_node_by_path(principal, path).await {
-            Ok(node) => match self.services.put_content(principal, node.id, body, Some(node.version)).await? {
+            Ok(node) => match self
+                .services
+                .put_content(principal, node.id, body, Some(node.version))
+                .await?
+            {
                 WriteOutcome::Applied { .. } => Ok(Outcome::Updated),
                 WriteOutcome::PendingReview(_) => Ok(Outcome::Parked),
             },
             Err(vctx_core::Error::NotFound { .. }) => {
                 let (_change, node) = self.services.create_file(principal, path, body).await?;
-                Ok(if node.is_some() { Outcome::Created } else { Outcome::Parked })
+                Ok(if node.is_some() {
+                    Outcome::Created
+                } else {
+                    Outcome::Parked
+                })
             }
             Err(e) => Err(e),
         }

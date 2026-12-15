@@ -61,7 +61,9 @@ pub async fn mcp_auth(
         .await?
         .ok_or_else(|| ApiError::unauthorized("invalid or revoked key"))?;
 
-    Ok(vctx_mcp::CURRENT_PRINCIPAL.scope(principal, next.run(req)).await)
+    Ok(vctx_mcp::CURRENT_PRINCIPAL
+        .scope(principal, next.run(req))
+        .await)
 }
 
 /// Local extractor wrapper around the core `Principal` (the orphan rule

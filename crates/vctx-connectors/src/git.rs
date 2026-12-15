@@ -13,7 +13,9 @@ use std::process::Stdio;
 
 use async_trait::async_trait;
 use tokio::process::Command;
-use vctx_core::connect::{Capabilities, Connector, ConnectorError, ConnectorResult, Item, ItemAction};
+use vctx_core::connect::{
+    Capabilities, Connector, ConnectorError, ConnectorResult, Item, ItemAction,
+};
 
 pub struct GitConnector;
 
@@ -117,12 +119,18 @@ impl Connector for GitConnector {
 
         // Unknown/expired cursor → full sweep. Otherwise the precise diff.
         let cursor_known = !cursor.is_empty()
-            && git(&repo, &["cat-file", "-e", &format!("{cursor}^{{commit}}")]).await.is_ok();
+            && git(&repo, &["cat-file", "-e", &format!("{cursor}^{{commit}}")])
+                .await
+                .is_ok();
         if !cursor_known {
             return Ok((full_sweep(&repo).await?, head));
         }
 
-        let raw = git(&repo, &["diff", "--name-status", "-z", cursor, "HEAD", "--"]).await?;
+        let raw = git(
+            &repo,
+            &["diff", "--name-status", "-z", cursor, "HEAD", "--"],
+        )
+        .await?;
         let mut items = Vec::new();
         let mut parts: Vec<String> = raw
             .split(|b| *b == 0)
@@ -142,14 +150,26 @@ impl Connector for GitConnector {
             } else {
                 (None, parts.get(idx).cloned())
             };
-            idx += if st.starts_with('R') || st.starts_with('C') { 0 } else { 1 };
+            idx += if st.starts_with('R') || st.starts_with('C') {
+                0
+            } else {
+                1
+            };
             let Some(target) = new else { break };
             if let Some(old) = old.filter(|p| is_doc(p)) {
-                items.push(Item { external_id: old, body_markdown: String::new(), action: ItemAction::Delete });
+                items.push(Item {
+                    external_id: old,
+                    body_markdown: String::new(),
+                    action: ItemAction::Delete,
+                });
             }
             if st.starts_with('D') {
                 if is_doc(&target) {
-                    items.push(Item { external_id: target, body_markdown: String::new(), action: ItemAction::Delete });
+                    items.push(Item {
+                        external_id: target,
+                        body_markdown: String::new(),
+                        action: ItemAction::Delete,
+                    });
                 }
             } else if is_doc(&target) {
                 items.push(Item {

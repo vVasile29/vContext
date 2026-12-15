@@ -16,11 +16,7 @@ const KEY_PREFIX: &str = "vctx_live";
 fn generate_plaintext() -> String {
     let a = uuid::Uuid::new_v4();
     let b = uuid::Uuid::new_v4();
-    format!(
-        "{KEY_PREFIX}_{}{}",
-        a.simple(),
-        b.simple()
-    )
+    format!("{KEY_PREFIX}_{}{}", a.simple(), b.simple())
 }
 
 fn hash_key(plaintext: &str) -> String {
@@ -36,7 +32,7 @@ where
         .fetch_one(exec)
         .await
         .map_err(e)?;
-    Ok(row.try_get::<i64, _>("c").map_err(e)?)
+    row.try_get::<i64, _>("c").map_err(e)
 }
 
 /// Create the first workspace + key. Accepted only while the deployment has
