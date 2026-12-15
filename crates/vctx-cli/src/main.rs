@@ -104,17 +104,17 @@ enum ChangesCmd {
         #[arg(long)]
         status: Option<String>,
     },
-    /// Show a change and its edits
+    /// Show a change and its edits (full uuid or short prefix)
     Show {
-        id: Uuid,
+        id: String,
     },
     /// Accept a change (applies all edits atomically)
     Accept {
-        id: Uuid,
+        id: String,
     },
     /// Reject a change
     Reject {
-        id: Uuid,
+        id: String,
         #[arg(long, default_value = "rejected via CLI")]
         reason: String,
     },
@@ -128,10 +128,11 @@ enum KeyCmd {
     },
     /// List keys: ids address grants, plaintext is never shown again
     List,
-    /// Grant a key access to a folder subtree; --workspace sets its baseline
+    /// Grant a key access to a folder subtree; omit --path to set its baseline
     Grant {
-        /// Key id (see `vctx key list`)
-        key_id: Uuid,
+        /// Key id or short prefix (see `vctx key list`)
+        #[arg(value_name = "KEY")]
+        key_ref: String,
         /// Folder path the grant applies to (and everything below)
         #[arg(long)]
         path: Option<String>,
@@ -141,13 +142,15 @@ enum KeyCmd {
     },
     /// Remove a folder grant; omit --path to remove the baseline row
     Revoke {
-        key_id: Uuid,
+        #[arg(value_name = "KEY")]
+        key_ref: String,
         #[arg(long)]
         path: Option<String>,
     },
     /// Show everything a key can see (baseline + grants)
     Access {
-        key_id: Uuid,
+        #[arg(value_name = "KEY")]
+        key_ref: String,
     },
 }
 
@@ -205,6 +208,55 @@ impl Api {
             None,
         )
         .await
+    }
+
+    /// Accept a full change uuid or the short prefix the CLI prints; a
+    /// prefix is resolved against the visible change list.
+    async fn resolve_change(&self, target: &str) -> Result<Uuid> {
+        if let Ok(u) = Uuid::parse_str(target) {
+            return Ok(u);
+        }
+        let v = self.call(reqwest::Method::GET, "/v1/changes", None).await?;
+        let hits: Vec<String> = v
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|c| c["id"].as_str().map(str::to_string))
+            .filter(|id| id.starts_with(target))
+            .collect();
+        match hits.len() {
+            0 => Err(anyhow!("no change id starts with `{target}`")),
+            1 => Ok(Uuid::parse_str(&hits[0])?),
+            n => Err(anyhow!(
+                "`{target}` is ambiguous between {n} changes — use more characters: {}",
+                hits.iter().map(|h| short(h)).collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
+    /// Resolve a full key uuid or the short prefix `key list` prints.
+    async fn resolve_key(&self, target: &str) -> Result<Uuid> {
+        if let Ok(u) = Uuid::parse_str(target) {
+            return Ok(u);
+        }
+        let v = self.call(reqwest::Method::GET, "/v1/keys", None).await?;
+        let hits: Vec<String> = v["keys"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|k| k["id"].as_str().map(str::to_string))
+            .filter(|id| id.starts_with(target))
+            .collect();
+        match hits.len() {
+            0 => Err(anyhow!("no key id starts with `{target}`")),
+            1 => Ok(Uuid::parse_str(&hits[0])?),
+            n => Err(anyhow!(
+                "`{target}` is ambiguous between {n} keys — {}",
+                hits.iter().map(|h| short(h)).collect::<Vec<_>>().join(", ")
+            )),
+        }
     }
 }
 
@@ -383,6 +435,7 @@ async fn main() -> Result<()> {
                 }
             }
             ChangesCmd::Show { id } => {
+                let id = api.resolve_change(&id).await?;
                 let v = api.call(reqwest::Method::GET, &format!("/v1/changes/{id}"), None).await?;
                 let c = &v["change"];
                 println!("change   : {}", c["id"].as_str().unwrap_or("?"));
@@ -399,10 +452,12 @@ async fn main() -> Result<()> {
                 }
             }
             ChangesCmd::Accept { id } => {
+                let id = api.resolve_change(&id).await?;
                 let v = api.call(reqwest::Method::POST, &format!("/v1/changes/{id}/accept"), Some(json!({}))).await?;
                 println!("change {} → {}", short(&id.to_string()), v["status"].as_str().unwrap_or("?"));
             }
             ChangesCmd::Reject { id, reason } => {
+                let id = api.resolve_change(&id).await?;
                 let v = api
                     .call(
                         reqwest::Method::POST,
@@ -433,7 +488,8 @@ async fn main() -> Result<()> {
                     );
                 }
             }
-            KeyCmd::Grant { key_id, path, level } => {
+            KeyCmd::Grant { key_ref, path, level } => {
+                let key_id = api.resolve_key(&key_ref).await?;
                 let mut body = json!({ "keyId": key_id, "level": level });
                 if let Some(p) = &path {
                     body["path"] = json!(p);
@@ -446,7 +502,8 @@ async fn main() -> Result<()> {
                     short(&key_id.to_string())
                 );
             }
-            KeyCmd::Revoke { key_id, path } => {
+            KeyCmd::Revoke { key_ref, path } => {
+                let key_id = api.resolve_key(&key_ref).await?;
                 let mut body = json!({ "keyId": key_id });
                 if let Some(p) = &path {
                     body["path"] = json!(p);
@@ -457,7 +514,8 @@ async fn main() -> Result<()> {
                     if v["removed"].as_bool().unwrap_or(false) { "grant removed" } else { "no such grant" }
                 );
             }
-            KeyCmd::Access { key_id } => {
+            KeyCmd::Access { key_ref } => {
+                let key_id = api.resolve_key(&key_ref).await?;
                 let v = api
                     .call(
                         reqwest::Method::GET,
