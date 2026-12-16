@@ -88,7 +88,7 @@ grants on self or ancestors) — deeper grants widen, never narrow.
 
 | | |
 |---|---|
-| `GET /v1/connectors` | `{connectors: ["fs","git"]}` |
+| `GET /v1/connectors` | `{connectors: ["fs","git","web"]}` |
 | `GET /v1/sources` | `[{id, name, connector, config, targetPath, mode, scheduleSecs, enabled, cursor, lastRunAt, lastStatus}]` |
 | `POST /v1/sources` | `{name, connector, config, targetPath, mode?="mirror", scheduleSecs?=300}` — config validated by the connector; needs owner. The source gets its own ACL principal: baseline `none` + `edit` on `targetPath`. |
 | `DELETE /v1/sources/{id}` | **204**; revokes the source's grants, keeps imported files |

@@ -55,11 +55,11 @@ requirement — lives in [`docs/API.md`](docs/API.md).
 | Retrieval audit log | ✅ |
 | API keys (hashed, one-shot reveal, multi-key) | ✅ |
 | **ACLs** — per-key baseline + subtree grants (`none|read|edit|full`); read-or-hide, ACL-filtered list & search in SQL, review/accept/keys need `full` | ✅ live-verified: scoped agent key sees only its subtree, writes refused outside it |
-| **Connectors** — `Connector` trait + `fs` and `git` builtin, `source` registry with per-source schedules + background scheduler; imports run as the source's own ACL principal (`none` + `edit` on target), flow through the change pipeline so protection parks them | ✅ live-verified: mtime-cursor fs import, git history-diff with renames/deletes, scheduler picking up a commit unaided, protected-target parking |
+| **Connectors** — `Connector` trait + `fs`, `git` and `web` builtin, `source` registry with per-source schedules + background scheduler; imports run as the source's own ACL principal (`none` + `edit` on target), flow through the change pipeline so protection parks them | ✅ live-verified: mtime-cursor fs import, git history-diff with renames/deletes, scheduler picking up a commit unaided, protected-target parking, HTML→markdown crawl with cursor idempotence and clean-crawl-only deletes |
 | **Skills & structure files** — `/.skills/*.md` with frontmatter (`vctx skills publish/list/get`), `.context.md` folder instruction chain (`vctx context <path>`), exposed to agents via MCP | ✅ |
 | **MCP server** — `rmcp` Streamable HTTP at `/mcp` + stdio bridge (`vctx bridge`); 13 tools: search/read/write/update/propose/changes/accept/reject/ls/whoami/skills/context | ✅ live-verified incl. protected-park and merge-conflict UX over the protocol, and ACL enforcement identical to REST |
 | **Git interchange** — bare repo per workspace: committer (one commit per applied change, principal as author, `Change-Id` trailer, reconcile pass = repo tree always equals live tree) + importer (pushed commits admitted as changes by the `git` principal; renames, three-way merge, conflicted parking; ref CAS vs human pushes) | ✅ live-verified: history backfill on enable, clone→edit→push admitted, protected pushes parked (replace *and* create), divergent edits merged, same-line conflict parked with live intact, force-push history rewrite degraded to safe replay |
-| LLM merge mode for connector sync, remote git URLs, website crawler | post-POC backlog |
+| LLM merge mode for connector sync, remote git URLs | post-POC backlog |
 
 ## How the code is organized
 
@@ -119,7 +119,7 @@ domain rules can be tested with no server, no database, no network.
 | `vctx-db` | no | The **vault**. Everything stored: the tree (paths are computed views, renames are one-row updates), append-only content versions, the change pipeline (propose → park → accept/reject/merge), ACL evaluation, keyword + vector search in SQL, and the `Services` object every transport calls. | Postgres can be swapped wholesale without touching a single HTTP or MCP handler — and the *only* place permission checks run is `Services`, so no transport can accidentally skip them. |
 | `vctx-embed` | no | The **brain**. Turns text into vectors using real ML models (fastembed/ONNX, downloaded on first use). Implements the `Embedder` trait from core. | Embedding models churn faster than anything else in the stack. Isolating it means a model swap is one env var (`VCTX_EMBEDDER`) plus a reindex — the storage layer enforces the rest via embedding generations. |
 | `vctx-mcp` | no | The **agent-facing script**. Defines the MCP tools an AI client sees (search, read, write, propose, accept…) and maps them onto `Services` calls. | MCP is a protocol that evolves on its own schedule; the REST side shouldn't care. Agents and humans must hit the exact same enforcement, so this crate holds *no* logic — translation only. |
-| `vctx-connectors` | no | The **importers**. Pluggable readers of external systems — `fs` (a directory) and `git` (a repo's history diff) — behind the `Connector` trait, each with a cursor for incremental runs. | Adding “Notion”, “Confluence”, “Slack export” means one new struct implementing `poll()`. The sync engine, ACLs and change pipeline never change: connector output is just “items to upsert/delete”. |
+| `vctx-connectors` | no | The **importers**. Pluggable readers of external systems — `fs` (a directory), `git` (a repo's history diff) and `web` (an HTML→markdown crawler) — behind the `Connector` trait, each with a cursor for incremental runs. | Adding “Notion”, “Confluence”, “Slack export” means one new struct implementing `poll()`. The sync engine, ACLs and change pipeline never change: connector output is just “items to upsert/delete”. |
 | `vctx-git` | no | The **archive and the human front door**. Maintains a bare git repo per workspace: applied database changes become commits (one per change, author + `Change-Id` trailer); commits humans push are admitted back as changes through the ordinary review pipeline. | Git is a whole subsystem (plumbing commands, tree building, rename detection, ref compare-and-swap). Keeping it behind a `sync()` call means the storage layer never shells out and humans can clone/push without ever seeing the database. |
 | `vctx-server` | **yes** (`vcontext`) | The **assembler**. Builds the object graph (DB pool, embedder, engines), serves REST, mounts MCP at `/mcp`, and runs the scheduler heartbeat that fires due syncs and git passes. | This is the composition root: the one crate allowed to know every other crate's name. Deployments that want only some parts still get clean seams. |
 | `vctx-cli` | **yes** (`vctx`) | The **human hands**. `init`, `ls/cat/put`, `search`, `changes`, `key grant`, `source`, `git sync`, plus `bridge` (lets stdio-only AI clients talk to the server). | It deliberately speaks *only* the public REST API — no privileged back door. Whatever the CLI can do, any integration can do; if the CLI can do it, the API is honest. |
@@ -227,6 +227,8 @@ vctx source add docs-import --connector fs \
   --config '{"root":"/srv/docs"}' --target imports/docs --schedule 300
 vctx source add repo-docs --connector git \
   --config '{"repo":"/srv/my-repo"}' --target imports/repo
+vctx source add docs-site --connector web \
+  --config '{"root":"https://docs.example.com/","include":["/guides"]}' --target imports/site
 vctx source sync docs-import      # run now (or let the scheduler run it)
 vctx source list                  # last run status per source
 ```
@@ -237,6 +239,17 @@ vctx source list                  # last run status per source
 - **`git`** — a local repository; cursor is the synced HEAD. Between shas
   the real `git diff --name-status` drives precise upsert/rename/delete
   items.
+- **`web`** — a breadth-first crawl from `root` that stays same-origin
+  (plus optional `allowedHosts`), converts HTML pages to markdown, follows
+  `<a href>` links within `maxDepth` (default 2) / `maxPages` (default 100,
+  cap 1000) filtered by `include`/`exclude` path prefixes, and maps URLs to
+  `.md` node paths (`/docs/setup/` → `docs/setup/index.md`). Optional
+  `contentSelector` (CSS) imports just the main column of a busy page.
+  Cursor fingerprints each page's rendered markdown, so unchanged sites
+  re-crawl as no-ops. Deletions are reported **only after a clean,
+  untruncated crawl** — a fetch error or a page cap never removes content.
+  Private/loopback IP literals are refused unless `"allowPrivate": true`;
+  cross-origin redirects are not followed.
 
 A source runs as its own ACL principal, created with `none` workspace
 baseline + `edit` on its target folder — least privilege by construction,

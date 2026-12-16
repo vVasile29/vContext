@@ -10,6 +10,7 @@ use vctx_core::connect::{Connector, ConnectorError, ConnectorResult};
 
 pub mod fs;
 pub mod git;
+pub mod web;
 
 /// Name → connector. The server builds one and shares it with the
 /// scheduler and the REST sync endpoint.
@@ -19,11 +20,12 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The builtin set: `fs`, `git`.
+    /// The builtin set: `fs`, `git`, `web`.
     pub fn builtin() -> Self {
         let mut m: HashMap<&'static str, Arc<dyn Connector>> = HashMap::new();
         m.insert(fs::FsConnector.name(), Arc::new(fs::FsConnector));
         m.insert(git::GitConnector.name(), Arc::new(git::GitConnector));
+        m.insert(web::WebConnector.name(), Arc::new(web::WebConnector));
         Self {
             by_name: Arc::new(m),
         }

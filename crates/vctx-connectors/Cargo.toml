@@ -1,6 +1,6 @@
 [package]
 name = "vctx-connectors"
-description = "vContext builtin connectors: filesystem and git repo import behind the Connector trait."
+description = "vContext builtin connectors: filesystem, git repo, and website import behind the Connector trait."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,3 +13,10 @@ async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+# website connector: robust URL joining, HTML parse (links) + HTML→Markdown
+url = "2.5"
+scraper = "0.29"
+htmd = "0.8"

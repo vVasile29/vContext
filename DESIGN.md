@@ -391,11 +391,11 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M8): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅** — REST + CLI + MCP
-server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`)
-with scheduler + skills + structure files + docs/CI. Live-verified matrix
-in README. Post-POC backlog (spec'd, not built):
-connector LLM-merge mode, remote git URLs + website crawler,
+**Done (POC + M9): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅** — REST + CLI + MCP
+server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`,
+`web`) with scheduler + skills + structure files + docs/CI. Live-verified
+matrix in README. Post-POC backlog (spec'd, not built):
+connector LLM-merge mode, remote git URLs,
 users/groups (same `Principal` shape), conversational agent/Slack (§9).
 
 1. **M0 skeleton** — workspace, server boots, migrations, `node` CRUD + tree,
@@ -439,6 +439,16 @@ and a `docker compose` smoke run.
    *(done — 41 tests, `-D warnings` clean; the harness immediately caught a
    real bug: `update-index --force-remove` needs a work-tree in a bare repo,
    which a reconciled deletion exercised for the first time)*
+10. **M9 web connector** — breadth-first same-origin crawl converting HTML
+    to markdown (`htmd`), links extracted with `scraper` and joined with
+    the `url` crate (dot-segment normalization is traversal protection for
+    free); cursor fingerprints rendered markdown per page so unchanged
+    sites re-crawl as no-ops; deletions reported only after a clean,
+    untruncated crawl; SSRF posture: private IP literals refused without
+    `"allowPrivate"`, cross-origin redirects refused.
+    *(done — integration-tested against a live local axum server: import,
+    cursor idempotence, update, clean-crawl delete, failure-suppressed
+    delete; 48 tests total)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*
