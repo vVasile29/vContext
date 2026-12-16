@@ -78,6 +78,19 @@ pub struct RejectReq {
     pub reason: Option<String>,
 }
 
+/// Partial resolution: every pending edit of the change must appear in
+/// exactly one of `accept` / `reject`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveReq {
+    #[serde(default)]
+    pub accept: Vec<Uuid>,
+    #[serde(default)]
+    pub reject: Vec<Uuid>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateKeyReq {
     pub name: String,

@@ -141,6 +141,8 @@ pub enum ChangeStatus {
     Rejected,
     /// At least one edit could not merge; needs an explicit resolution.
     Conflicted,
+    /// A partial resolve applied some edits and rejected others.
+    PartiallyApplied,
 }
 
 impl ChangeStatus {
@@ -150,6 +152,7 @@ impl ChangeStatus {
             ChangeStatus::Applied => "applied",
             ChangeStatus::Rejected => "rejected",
             ChangeStatus::Conflicted => "conflicted",
+            ChangeStatus::PartiallyApplied => "partiallyApplied",
         }
     }
 
@@ -159,6 +162,38 @@ impl ChangeStatus {
             "applied" => ChangeStatus::Applied,
             "rejected" => ChangeStatus::Rejected,
             "conflicted" => ChangeStatus::Conflicted,
+            "partiallyApplied" => ChangeStatus::PartiallyApplied,
+            _ => return None,
+        })
+    }
+}
+
+/// Per-edit outcome inside a change. Every edit starts `pending`; accept,
+/// reject and partial resolve settle them. A change whose edits are all
+/// settled (a partial resolve that conflicted) keeps its decisions — a
+/// retry after conflict means proposing fresh changes, not re-deciding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditResolution {
+    Pending,
+    Applied,
+    Rejected,
+}
+
+impl EditResolution {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EditResolution::Pending => "pending",
+            EditResolution::Applied => "applied",
+            EditResolution::Rejected => "rejected",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => EditResolution::Pending,
+            "applied" => EditResolution::Applied,
+            "rejected" => EditResolution::Rejected,
             _ => return None,
         })
     }
@@ -208,6 +243,8 @@ pub struct Edit {
     pub base_version: Option<i32>,
     /// New content; null for `Delete`.
     pub proposed_body: Option<String>,
+    /// Reviewer outcome for this edit. `pending` until a review settles it.
+    pub resolution: EditResolution,
 }
 
 /// Which retrieval engine(s) a search uses.

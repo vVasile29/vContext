@@ -150,6 +150,20 @@ enum ChangesCmd {
         #[arg(long, default_value = "rejected via CLI")]
         reason: String,
     },
+    /// Partially resolve: accept some edits, reject the rest. Every pending
+    /// edit must be decided exactly once; edit ids come from `show`.
+    Resolve {
+        /// Change uuid or short prefix
+        id: String,
+        /// Edit ids to accept (repeatable or comma-separated; prefixes ok)
+        #[arg(long, value_delimiter = ',')]
+        accept: Vec<String>,
+        /// Edit ids to reject (repeatable or comma-separated; prefixes ok)
+        #[arg(long, value_delimiter = ',')]
+        reject: Vec<String>,
+        #[arg(long, default_value = "resolved via CLI")]
+        reason: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -718,7 +732,11 @@ async fn main() -> Result<()> {
                     for e in edits {
                         let kind = e["kind"].as_str().unwrap_or("?");
                         let path = e["targetPath"].as_str().unwrap_or("?");
-                        println!("  - {kind} {path}");
+                        let res = e["resolution"].as_str().unwrap_or("?");
+                        println!(
+                            "  {}  {kind:7} {path}  [{res}]",
+                            e["id"].as_str().unwrap_or("?")
+                        );
                     }
                 }
             }
@@ -744,6 +762,51 @@ async fn main() -> Result<()> {
                         reqwest::Method::POST,
                         &format!("/v1/changes/{id}/reject"),
                         Some(json!({ "reason": reason })),
+                    )
+                    .await?;
+                println!(
+                    "change {} → {}",
+                    short(&id.to_string()),
+                    v["status"].as_str().unwrap_or("?")
+                );
+            }
+            ChangesCmd::Resolve {
+                id,
+                accept,
+                reject,
+                reason,
+            } => {
+                let id = api.resolve_change(&id).await?;
+                // Expand edit-id prefixes client-side, like change ids.
+                let v = api
+                    .call(reqwest::Method::GET, &format!("/v1/changes/{id}"), None)
+                    .await?;
+                let edit_ids: Vec<String> = v["edits"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|e| e["id"].as_str().map(str::to_string))
+                    .collect();
+                let expand = |t: &str| -> Result<String> {
+                    let hits: Vec<&String> = edit_ids.iter().filter(|i| i.starts_with(t)).collect();
+                    match hits.len() {
+                        0 => Err(anyhow!("no edit id of this change starts with `{t}`")),
+                        1 => Ok(hits[0].clone()),
+                        n => Err(anyhow!(
+                            "`{t}` is ambiguous between {n} edits — use more characters"
+                        )),
+                    }
+                };
+                let accept: Vec<String> =
+                    accept.iter().map(|t| expand(t)).collect::<Result<_>>()?;
+                let reject: Vec<String> =
+                    reject.iter().map(|t| expand(t)).collect::<Result<_>>()?;
+                let v = api
+                    .call(
+                        reqwest::Method::POST,
+                        &format!("/v1/changes/{id}/resolve"),
+                        Some(json!({ "accept": accept, "reject": reject, "reason": reason })),
                     )
                     .await?;
                 println!(

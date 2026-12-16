@@ -54,9 +54,10 @@ back off; 5xx responses are not recorded, so genuine retries re-execute.
 
 Core objects: **Node** (`id, workspaceId, kind: file|folder, name, parentId,
 protected, path, version, createdAt, updatedAt, lastChangeId`), **Change**
-(`id, status: awaitingReviewer|applied|rejected|conflicted, author, note,
-reason?, createdAt`), **Edit** (`id, changeId, nodeId?, targetPath, kind:
-create|replace|delete, baseVersion?, proposedBody?`), **SearchHit**
+(`id, status: awaitingReviewer|applied|rejected|conflicted|partiallyApplied,
+author, note, reason?, createdAt`), **Edit** (`id, changeId, nodeId?,
+targetPath, kind: create|replace|delete, baseVersion?, proposedBody?,
+resolution: pending|applied|rejected`), **SearchHit**
 (`fileId, path, headingTrail, text, score`), **FileHit**
 (`fileId, path, content, score` — full live text, `target: "files"` only).
 
@@ -91,6 +92,7 @@ create|replace|delete, baseVersion?, proposedBody?`), **SearchHit**
 | `GET /v1/changes/{id}` | `{change, edits}` |
 | `POST /v1/changes/{id}/accept` | applies all edits atomically; needs `full` on every target; conflicts flip the change to `conflicted` |
 | `POST /v1/changes/{id}/reject` | `{reason}` (recorded); needs `full` |
+| `POST /v1/changes/{id}/resolve` | `{accept: [editId], reject: [editId], reason?}` — partial review. Every **pending** edit must be decided exactly once; needs `full` on every target (same gate as accept). Accepted edits run the same apply/merge path: a conflict rolls the whole resolve back and flips the change to `conflicted` with no edit settled. Final status: all-accept → `applied`, all-reject → `rejected`, mix → `partiallyApplied`. Edits carry `resolution` on `GET /v1/changes/{id}` |
 
 ## Search
 

@@ -433,6 +433,27 @@ pub async fn reject_change(
     ))
 }
 
+/// Partial review: accept some edits, reject the rest. Same Full gate and
+/// apply path as accept/reject; mixed outcomes end `partiallyApplied`.
+pub async fn resolve_change(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ResolveReq>,
+) -> ApiResult<vctx_core::Change> {
+    Ok(Json(
+        services(&state)
+            .resolve_change(
+                &principal,
+                id,
+                &req.accept,
+                &req.reject,
+                req.reason.as_deref(),
+            )
+            .await?,
+    ))
+}
+
 /// POST /v1/search
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -391,8 +391,9 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M11): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
-M10 ✅ M11 ✅** — REST + CLI + MCP server (13 tools) + stdio bridge + per-key
+**Done (POC + M12): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
+M10 ✅ M11 ✅ M12 ✅** — REST + CLI + MCP server (13 tools) + stdio bridge +
+per-key
 ACLs + connectors (`fs`, `git`, `web`) with scheduler + skills + structure
 files + OIDC users/roles/groups + docs/CI. Live-verified matrix in README.
 Post-POC backlog (spec'd, not built):
@@ -482,6 +483,23 @@ and a `docker compose` smoke run.
     user+group grants widen, group-resync revokes, last-owner guard,
     multi-workspace refusal); full HTTP live matrix with minted RS256 tokens
     over a test JWKS, REST and CLI; `docs/keycloak.md`)*
+13. **M12 partial change resolution** — review at edit granularity without a
+    second enforcement or apply path. `edit.resolution` (
+    `pending|applied|rejected`, migration 0007) + change status
+    `partiallyApplied`; `resolve_change` reuses `gate_stored_edits(Full)` and
+    `apply_edit` verbatim, so a partial accept is exactly as safe as a full
+    one: accepted edits merge three-way, any conflict rolls the **whole**
+    resolve back (change → `conflicted`, no edit settled, live untouched),
+    and every pending edit must be decided exactly once — settled edits are
+    immutable, recovery after a conflict is a new resolve over what is still
+    pending. `accept`/`reject` settle resolutions too, so state stays
+    coherent across all three decisions. REST `POST /v1/changes/{id}/resolve`,
+    CLI `changes resolve --accept/--reject` (prefix-expanded edit ids),
+    `changes show` prints ids + resolutions.
+    *(done — 6-case integration suite: mixed outcome, all-accept/all-reject
+    collapse to `applied`/`rejected`, plain accept/reject settle resolutions,
+    decision-validation matrix, conflict rollback + conflicted-recovery
+    resolve, `full` gate; live REST round-trip on a fresh DB)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*

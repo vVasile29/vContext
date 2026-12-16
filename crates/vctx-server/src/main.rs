@@ -126,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/changes/{id}", get(api::get_change))
         .route("/v1/changes/{id}/accept", post(api::accept_change))
         .route("/v1/changes/{id}/reject", post(api::reject_change))
+        .route("/v1/changes/{id}/resolve", post(api::resolve_change))
         .route("/v1/search", post(api::search))
         .route("/v1/keys", get(api::list_keys).post(api::create_key))
         .route(

@@ -1,7 +1,7 @@
 //! Persistence for changes and their edits.
 
 use sqlx::{Executor, Postgres};
-use vctx_core::{Change, ChangeStatus, Edit, EditKind, Id};
+use vctx_core::{Change, ChangeStatus, Edit, EditKind, EditResolution, Id};
 
 use crate::err::e;
 
@@ -42,6 +42,7 @@ struct EditRow {
     kind: String,
     base_version: Option<i32>,
     proposed_body: Option<String>,
+    resolution: String,
 }
 
 impl EditRow {
@@ -58,6 +59,7 @@ impl EditRow {
             },
             base_version: self.base_version,
             proposed_body: self.proposed_body,
+            resolution: EditResolution::parse(&self.resolution).unwrap_or(EditResolution::Pending),
         }
     }
 }
@@ -149,7 +151,28 @@ where
         kind,
         base_version,
         proposed_body: proposed_body.map(str::to_string),
+        // The column default is 'pending'.
+        resolution: EditResolution::Pending,
     })
+}
+
+/// Settle edits for a reviewer decision. Only ever widens a pending edit's
+/// outcome; a resolve that conflicts parks the change and keeps whatever
+/// was already settled.
+pub async fn set_edit_resolution(
+    conn: &mut sqlx::PgConnection,
+    ids: &[Id],
+    resolution: EditResolution,
+) -> vctx_core::Result<()> {
+    for id in ids {
+        sqlx::query("UPDATE edit SET resolution = $2 WHERE id = $1")
+            .bind(id)
+            .bind(resolution.as_str())
+            .execute(&mut *conn)
+            .await
+            .map_err(e)?;
+    }
+    Ok(())
 }
 
 pub async fn set_status<'e, E>(
@@ -208,7 +231,7 @@ pub async fn get_with_edits(
     .into_change();
 
     let edits = sqlx::query_as::<_, EditRow>(
-        "SELECT id, change_id, node_id, target_path, kind, base_version, proposed_body \
+        "SELECT id, change_id, node_id, target_path, kind, base_version, proposed_body, resolution \
          FROM edit WHERE change_id = $1 ORDER BY id",
     )
     .bind(change_id)

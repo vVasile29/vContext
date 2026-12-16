@@ -13,8 +13,8 @@ use std::sync::Arc;
 use sqlx::Row;
 use vctx_core::merge::{three_way, with_path};
 use vctx_core::{
-    Change, ChangeStatus, Edit, EditKind, Error, FileHit, Id, InitRequest, InitResponse, Level,
-    Node, NodeKind, Principal, PrincipalKind, SearchHit, SearchMode,
+    Change, ChangeStatus, Edit, EditKind, EditResolution, Error, FileHit, Id, InitRequest,
+    InitResponse, Level, Node, NodeKind, Principal, PrincipalKind, SearchHit, SearchMode,
 };
 
 use crate::acl;
@@ -939,6 +939,8 @@ impl Services {
             }
         }
         changes::set_status(&mut *tx, id, ChangeStatus::Applied, None).await?;
+        let all: Vec<Id> = edits.iter().map(|e| e.id).collect();
+        changes::set_edit_resolution(&mut tx, &all, EditResolution::Applied).await?;
         let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         tracing::info!(change = %id, actor = %p.actor, "change accepted");
@@ -964,8 +966,108 @@ impl Services {
         }
         self.gate_stored_edits(p, &edits, Level::Full).await?;
         changes::set_status(&mut *tx, id, ChangeStatus::Rejected, reason).await?;
+        let all: Vec<Id> = edits.iter().map(|e| e.id).collect();
+        changes::set_edit_resolution(&mut tx, &all, EditResolution::Rejected).await?;
         let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
         tx.commit().await.map_err(crate::err::e)?;
+        Ok(change)
+    }
+
+    /// Partially resolve a pending change: accept some edits, reject the
+    /// rest. The accepted edits run through the *same* apply path as
+    /// `accept_change` — three-way merge, protection, indexing — so partial
+    /// review is exactly as safe as full review. Every pending edit must be
+    /// decided exactly once. If any accepted edit conflicts, the whole
+    /// resolve rolls back and the change parks as `conflicted` (decisions
+    /// included), mirroring `accept_change`.
+    pub async fn resolve_change(
+        &self,
+        p: &Principal,
+        id: Id,
+        accept: &[Id],
+        reject: &[Id],
+        reason: Option<&str>,
+    ) -> vctx_core::Result<Change> {
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        let (change, edits) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
+        match change.status {
+            ChangeStatus::AwaitingReviewer | ChangeStatus::Conflicted => {}
+            other => {
+                return Err(Error::Conflict(format!(
+                    "change is already `{}`",
+                    other.as_str()
+                )))
+            }
+        }
+        // Reviewing content — accepted edits write, so Full on every target,
+        // exactly like accept and reject.
+        self.gate_stored_edits(p, &edits, Level::Full).await?;
+
+        // Decide every pending edit exactly once; settled edits are immutable.
+        let pending: Vec<Id> = edits
+            .iter()
+            .filter(|e| e.resolution == EditResolution::Pending)
+            .map(|e| e.id)
+            .collect();
+        let mut decided = std::collections::HashSet::new();
+        for id in accept.iter().chain(reject.iter()) {
+            if !edits.iter().any(|e| e.id == *id) {
+                return Err(Error::Invalid(format!(
+                    "edit {id} is not part of this change"
+                )));
+            }
+            if !pending.contains(id) {
+                return Err(Error::Invalid(format!("edit {id} is already decided")));
+            }
+            if !decided.insert(*id) {
+                return Err(Error::Invalid(format!("edit {id} decided twice")));
+            }
+        }
+        if accept.is_empty() && reject.is_empty() {
+            return Err(Error::Invalid(
+                "a resolve needs at least one accepted or rejected edit".into(),
+            ));
+        }
+        if pending.iter().any(|id| !decided.contains(id)) {
+            return Err(Error::Invalid(
+                "every pending edit must be accepted or rejected".into(),
+            ));
+        }
+
+        for edit in edits.iter().filter(|e| accept.contains(&e.id)) {
+            if let Err(err) = apply_edit(&mut tx, p.workspace_id, self.embedder(), edit).await {
+                drop(tx);
+                let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+                if matches!(err, Error::MergeConflict { .. }) {
+                    changes::set_status(
+                        &mut *tx,
+                        id,
+                        ChangeStatus::Conflicted,
+                        Some("partial resolve: merge conflict"),
+                    )
+                    .await?;
+                    tx.commit().await.map_err(crate::err::e)?;
+                }
+                return Err(err);
+            }
+        }
+        changes::set_edit_resolution(&mut tx, accept, EditResolution::Applied).await?;
+        changes::set_edit_resolution(&mut tx, reject, EditResolution::Rejected).await?;
+
+        let final_status = if reject.is_empty() {
+            ChangeStatus::Applied
+        } else if accept.is_empty() {
+            ChangeStatus::Rejected
+        } else {
+            ChangeStatus::PartiallyApplied
+        };
+        changes::set_status(&mut *tx, id, final_status, reason).await?;
+        let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, id).await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        tracing::info!(
+            change = %id, actor = %p.actor, accepted = accept.len(), rejected = reject.len(),
+            "change partially resolved"
+        );
         Ok(change)
     }
 

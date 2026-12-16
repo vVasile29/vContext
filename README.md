@@ -36,6 +36,8 @@ vctx search "how to undo a release" --mode hybrid
 vctx protect guides                       # changes now require review
 vctx changes list
 vctx changes accept <id>
+vctx changes show <id>                  # edit ids + per-edit resolution
+vctx changes resolve <id> --accept <edit,edit> --reject <edit>
 ```
 
 The full HTTP contract — every route, payload shape, error code, and ACL
@@ -47,7 +49,7 @@ requirement — lives in [`docs/API.md`](docs/API.md).
 |---|---|
 | Tree (files/folders), stable ids, path = view | ✅ |
 | Append-only content versions + history | ✅ |
-| Changes: propose / accept / reject, protected folders park writes | ✅ |
+| Changes: propose / accept / reject / **partial resolve** (per-edit `pending|applied|rejected`), protected folders park writes | ✅ |
 | Stale writes three-way merged; conflicts → 409 + marked text + `conflicted` change, live never touched | ✅ |
 | Hybrid search (FTS + pgvector, RRF fusion), keyword, vector, regex | ✅ |
 | Markdown-aware chunking (heading trails, fences never split) | ✅ |
