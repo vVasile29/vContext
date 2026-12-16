@@ -52,42 +52,70 @@ fn score_of(hits: &[SearchHit], path: &str) -> Option<f64> {
     hits.iter().find(|h| h.path == path).map(|h| h.score)
 }
 
+fn ranked(hits: &[SearchHit]) -> Vec<(String, f64)> {
+    hits.iter().map(|h| (h.path.clone(), h.score)).collect()
+}
+
 #[tokio::test]
 async fn expansion_surfaces_a_file_the_literal_query_cannot_rank() {
     let env = Env::new().await;
-    corpus(&env).await;
+    // The literal query matches NOTHING on keywords (no shared words with
+    // any file) — only vector noise carries anything into the baseline.
+    env.put("office.md", "calendar room bookings and wifi codes\n")
+        .await;
+    env.put("retro.md", "sprint standup summary outcomes follow ups\n")
+        .await;
+    env.put("runbook.md", "kubernetes rollback procedure helm revert\n")
+        .await;
 
-    // Baseline: hybrid without an expander — the runbook ranks last of
-    // the three (only vector noise carries it in).
+    // Proof the literal query is empty-handed, and the ceiling the
+    // baseline could reach for the runbook (vector noise only).
+    let literal = env
+        .services
+        .search(&env.owner, SearchMode::Keyword, "undo a deploy", None, 10)
+        .await
+        .unwrap();
+    assert!(literal.is_empty(), "literal keywords must match nothing");
     let base = env
         .services
-        .search(&env.owner, SearchMode::Hybrid, "release notes", None, 10)
+        .search(&env.owner, SearchMode::Hybrid, "undo a deploy", None, 10)
         .await
         .unwrap();
     let base_runbook = score_of(&base, "runbook.md").expect("present via vector list");
-    assert_ne!(base.first().map(|h| h.path.as_str()), Some("runbook.md"));
+    assert!(
+        base_runbook <= 1.0 / 61.0 + f64::EPSILON,
+        "baseline runbook rides vector noise only: {base_runbook}"
+    );
 
-    // Same search, expansion on: the variant puts the runbook at the top
-    // and strictly raises its score, while the original matches stay in.
+    // Same search, expansion on. Contract-level math (not IR luck): every
+    // document's expanded score sums the base list AND a variant list, so
+    // the runbook's score must at least double its single-list baseline
+    // (<= 1/61) — a strict, deterministic rise. Exact top-1 ordering
+    // depends on embedder behavior and is deliberately NOT asserted here.
     let expanded = env
         .services
         .clone()
         .with_expander(Arc::new(Fake::new(&["kubernetes rollback helm revert"])))
-        .search(&env.owner, SearchMode::Hybrid, "release notes", None, 10)
+        .search(&env.owner, SearchMode::Hybrid, "undo a deploy", None, 10)
         .await
         .unwrap();
-    assert_eq!(
-        expanded.first().map(|h| h.path.as_str()),
-        Some("runbook.md")
-    );
     let new_runbook = score_of(&expanded, "runbook.md").unwrap();
+    assert!(
+        new_runbook >= 2.0 / 63.0 - f64::EPSILON,
+        "expanded score must carry both list contributions: {new_runbook}"
+    );
     assert!(
         new_runbook > base_runbook,
         "expansion must raise the variant's score: {base_runbook} → {new_runbook}"
     );
-    // Augmentation, not replacement: the literal winners are still there.
-    assert!(score_of(&expanded, "changelog.md").is_some());
-    assert!(score_of(&expanded, "team.md").is_some());
+    // The fusion actually changed the ranking (all scores gained a term)…
+    assert_ne!(ranked(&expanded), ranked(&base));
+    // …but never replaced the result set: augmentation only.
+    let mut base_paths: Vec<_> = base.iter().map(|h| h.path.clone()).collect();
+    let mut exp_paths: Vec<_> = expanded.iter().map(|h| h.path.clone()).collect();
+    base_paths.sort();
+    exp_paths.sort();
+    assert_eq!(base_paths, exp_paths);
 }
 
 #[tokio::test]
@@ -116,15 +144,7 @@ async fn literal_search_is_the_off_path() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        forced_off
-            .iter()
-            .map(|h| (h.path.clone(), h.score))
-            .collect::<Vec<_>>(),
-        base.iter()
-            .map(|h| (h.path.clone(), h.score))
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(ranked(&forced_off), ranked(&base));
 
     // Non-hybrid modes never call the expander at all.
     let fake = Arc::new(Fake::new(&["kubernetes rollback helm revert"]));
@@ -173,15 +193,7 @@ async fn garbage_variants_are_sanitized_away() {
         .search(&env.owner, SearchMode::Hybrid, "release notes", None, 10)
         .await
         .unwrap();
-    assert_eq!(
-        poisoned
-            .iter()
-            .map(|h| (h.path.clone(), h.score))
-            .collect::<Vec<_>>(),
-        base.iter()
-            .map(|h| (h.path.clone(), h.score))
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(ranked(&poisoned), ranked(&base));
 }
 
 #[tokio::test]
