@@ -9,6 +9,7 @@ members = [
     "crates/vctx-git",
     "crates/vctx-server",
     "crates/vctx-cli",
+    "crates/vctx-tests",
 ]
 
 [workspace.package]
@@ -67,6 +68,7 @@ vctx-embed = { path = "crates/vctx-embed" }
 vctx-mcp = { path = "crates/vctx-mcp" }
 vctx-connectors = { path = "crates/vctx-connectors" }
 vctx-git = { path = "crates/vctx-git" }
+vctx-server = { path = "crates/vctx-server" }
 
 [profile.release]
 lto = "thin"

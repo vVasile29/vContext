@@ -391,7 +391,7 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M7): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅** — REST + CLI + MCP
+**Done (POC + M8): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅** — REST + CLI + MCP
 server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`)
 with scheduler + skills + structure files + docs/CI. Live-verified matrix
 in README. Post-POC backlog (spec'd, not built):
@@ -428,6 +428,17 @@ and a `docker compose` smoke run.
    compare-and-swap against human pushes). REST `GET /v1/git/status`,
    `POST /v1/git/sync` + `vctx git status|sync` + scheduler pass.
    *(done — live-verified matrix in README)*
+9. **M8 integration harness** — the manual live-verification matrices made
+   reproducible: a `vctx-tests` crate with a shared pgvector container and
+   one fresh database per test (empty schema, real migrations), driving the
+   `Services` seam so a green suite covers REST, MCP and CLI at once, plus
+   the git suites against a *real* clone of the workspace bare repo and the
+   connector suites against real filesystem sources. Split `vctx-server`
+   into a lib (`sync` engine, reusable/testable) + bin so tests can drive
+   the engine without the HTTP stack.
+   *(done — 41 tests, `-D warnings` clean; the harness immediately caught a
+   real bug: `update-index --force-remove` needs a work-tree in a bare repo,
+   which a reconciled deletion exercised for the first time)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*

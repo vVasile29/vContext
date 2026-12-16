@@ -1,0 +1,26 @@
+[package]
+name = "vctx-tests"
+description = "Integration test harness: the live-verified matrices, encoded. Requires docker."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The harness (src/lib.rs) only needs to spin up Postgres and drive Services.
+[dependencies]
+vctx-core.workspace = true
+vctx-db.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+testcontainers = "0.29"
+
+# The suites additionally drive connectors, the git engine, the server's
+# sync engine, and touch the filesystem.
+[dev-dependencies]
+vctx-connectors.workspace = true
+vctx-git.workspace = true
+vctx-server.workspace = true
+serde_json.workspace = true
+tempfile = "3"

@@ -308,12 +308,19 @@ generation; queries never cross generations).
 ## Development
 
 ```bash
-cargo test --workspace                    # unit tests, no DB needed
+cargo test --workspace                    # unit + integration (needs docker)
+cargo test --workspace --exclude vctx-tests   # unit tests only, no docker
 docker run -d --name vctx-pg -p 5433:5432 \
   -e POSTGRES_USER=vctx -e POSTGRES_PASSWORD=vctx \
   -e POSTGRES_DB=vcontext pgvector/pgvector:pg17
 VCTX_DB_URL=postgres://vctx:vctx@localhost:5433/vcontext cargo run -p vctx-server
 ```
+
+Integration tests (`crates/vctx-tests`) are the encoded live-verification
+matrices: one shared pgvector container, one fresh database per test,
+real `git` clones of the workspace repo. They drive the `Services` seam
+every transport funnels through, so green here means REST, MCP and CLI
+all hold the same guarantees.
 
 ## License
 

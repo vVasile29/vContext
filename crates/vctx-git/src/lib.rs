@@ -689,3 +689,51 @@ fn summarize(r: &GitPassReport) -> String {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{author_email, commit_message, dirname, unsafe_path, EMPTY_TREE};
+    use vctx_core::new_id;
+
+    #[test]
+    fn unsafe_paths_are_refused() {
+        assert!(unsafe_path(""));
+        assert!(unsafe_path("/abs"));
+        assert!(unsafe_path("ok/../../escape"));
+        assert!(unsafe_path("double//slash"));
+        assert!(!unsafe_path("guides/deploy.md"));
+        assert!(!unsafe_path(".context.md"));
+    }
+
+    #[test]
+    fn dirname_of_tree_paths() {
+        assert_eq!(dirname("a/b/c.md"), "a/b");
+        assert_eq!(dirname("top.md"), "");
+    }
+
+    #[test]
+    fn author_emails_are_git_valid() {
+        assert_eq!(author_email("api:demo-key"), "api-demo-key@vcontext.local");
+        assert_eq!(
+            author_email("source:git docs!"),
+            "source-git-docs@vcontext.local"
+        );
+        assert_eq!(author_email(":::"), "actor@vcontext.local");
+    }
+
+    #[test]
+    fn commit_messages_carry_change_id_and_verbs() {
+        let id = new_id();
+        let msg = commit_message("", "create", "a/b.md", id);
+        assert!(msg.starts_with("add a/b.md\n"));
+        assert!(msg.contains(&format!("Change-Id: {id}")));
+        let noted = commit_message("two lines\nhere", "delete", "x", id);
+        assert!(noted.starts_with("two lines\n"));
+    }
+
+    #[test]
+    fn empty_tree_is_the_known_constant() {
+        // git hash-object -t tree /dev/null
+        assert_eq!(EMPTY_TREE, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    }
+}

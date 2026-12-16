@@ -4,7 +4,8 @@ mod api;
 mod auth;
 mod dto;
 mod mcp;
-mod sync;
+
+use vctx_server::sync;
 
 use std::sync::Arc;
 

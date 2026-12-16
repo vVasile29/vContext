@@ -313,12 +313,24 @@ impl Repo {
             .canonicalize()
             .map_err(|err| storage(format!("repo path: {err}")))?;
         let idx_path = root.join(format!("vctx-index-{}.tmp", uuid_nanos()));
+        // `update-index --force-remove` insists on a work tree even with a
+        // detached index: give it an empty scratch one that is never read
+        // from (all content flows through hash-object).
+        let wt_path = root.join("vctx-worktree.tmp");
+        tokio::fs::create_dir_all(&wt_path)
+            .await
+            .map_err(|err| storage(format!("scratch worktree: {err}")))?;
         let idx = idx_path.to_string_lossy().into_owned();
-        let env = [("GIT_INDEX_FILE", idx.clone())];
+        let wt = wt_path.to_string_lossy().into_owned();
+        let env = [
+            ("GIT_INDEX_FILE", idx.clone()),
+            ("GIT_WORK_TREE", wt.clone()),
+        ];
 
         let result = self.commit_build(base, ops, message, author, &env).await;
 
         let _ = tokio::fs::remove_file(&idx_path).await;
+        let _ = tokio::fs::remove_dir_all(&wt_path).await;
         result
     }
 
@@ -415,4 +427,20 @@ impl Repo {
 /// Entropy for temp index names without pulling in `rand`.
 fn uuid_nanos() -> u128 {
     vctx_core::new_id().as_u128()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blob_id;
+
+    #[test]
+    fn blob_id_matches_git() {
+        // ground truth: printf 'hello\n' | git hash-object --stdin
+        assert_eq!(
+            blob_id(b"hello\n"),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+        // ground truth: printf '' | git hash-object --stdin
+        assert_eq!(blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+    }
 }
