@@ -190,9 +190,10 @@ Notes:
 ## MCP
 
 `POST /mcp` — Streamable HTTP MCP (bearer key), stateless, JSON answers.
-13 tools: `search_context, read_file, write_file, update_file,
-propose_change, list_changes, accept_change, reject_change,
-list_directory, whoami, list_skills, get_skill, folder_context`.
+15 tools: `search_context, read_file, write_file, update_file,
+propose_change, list_changes, get_change, accept_change, reject_change,
+resolve_change, list_directory, whoami, list_skills, get_skill,
+folder_context`.
 Stdio-only clients: `vctx bridge` proxies it over stdin/stdout.
 
 ## Admin

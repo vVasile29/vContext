@@ -1,0 +1,218 @@
+//! MCP tool parity for M12: agents review changes through the same seam
+//! people do. These call the tool methods directly (via `vctx_mcp::params`)
+//! — the protocol layer only routes to them, so a green suite here is the
+//! same guarantee the REST tests give, on the agent-facing surface:
+//! `get_change` exposes edit ids + resolutions, `resolve_change` performs
+//! the partial decision, and failures arrive as model-readable error text
+//! (not opaque protocol errors).
+
+use vctx_core::{ChangeStatus, EditKind, Id, Level};
+use vctx_db::services::EditInput;
+use vctx_mcp::{params, ChangeIdParams, ResolveParams, VctxMcp};
+use vctx_tests::Env;
+
+fn mcp(env: &Env) -> VctxMcp {
+    VctxMcp::new(env.services.clone(), env.owner.clone())
+}
+
+/// Edit ids in the order `get_change` prints them: lines like
+/// `  <uuid>  create  keep-a.md  [pending]`.
+fn edit_ids_from(rendered: &str) -> Vec<String> {
+    rendered
+        .lines()
+        .filter_map(|l| {
+            let l = l.strip_prefix("  ")?;
+            let id = l.split_whitespace().next()?;
+            id.parse::<Id>().ok().map(|u| u.to_string())
+        })
+        .collect()
+}
+
+async fn propose_three(env: &Env) -> Id {
+    env.services
+        .propose_change(
+            &env.owner,
+            "mcp review please",
+            vec![
+                EditInput {
+                    kind: EditKind::Create,
+                    target_path: "keep-a.md".into(),
+                    node_id: None,
+                    base_version: None,
+                    proposed_body: Some("a\n".into()),
+                },
+                EditInput {
+                    kind: EditKind::Create,
+                    target_path: "keep-b.md".into(),
+                    node_id: None,
+                    base_version: None,
+                    proposed_body: Some("b\n".into()),
+                },
+                EditInput {
+                    kind: EditKind::Create,
+                    target_path: "drop-c.md".into(),
+                    node_id: None,
+                    base_version: None,
+                    proposed_body: Some("c\n".into()),
+                },
+            ],
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn agent_resolves_partial_change_via_tools() {
+    let env = Env::new().await;
+    let server = mcp(&env);
+    let change = propose_three(&env).await;
+
+    // get_change: reviewable view with ids + pending resolutions.
+    let view = server
+        .get_change(params(ChangeIdParams {
+            id: change.to_string(),
+        }))
+        .await
+        .unwrap();
+    assert!(view.contains("[awaitingReviewer]"), "view: {view}");
+    assert_eq!(view.matches("[pending]").count(), 3, "view: {view}");
+    assert!(view.contains("mcp review please"));
+    let ids = edit_ids_from(&view);
+    assert_eq!(ids.len(), 3);
+
+    // resolve_change: 2 accepts, 1 reject → partiallyApplied.
+    let res = server
+        .resolve_change(params(ResolveParams {
+            id: change.to_string(),
+            accept: vec![ids[0].clone(), ids[1].clone()],
+            reject: vec![ids[2].clone()],
+            reason: Some("agent call".into()),
+        }))
+        .await
+        .unwrap();
+    assert_ne!(res.is_error, Some(true));
+    let body = serde_json::to_string(&res).unwrap();
+    assert!(body.contains("partiallyApplied"), "result: {body}");
+
+    // The mix is real on disk and visible through the tool again.
+    assert_eq!(env.cat("keep-a.md").await, "a\n");
+    assert!(env.cat_or_none("drop-c.md").await.is_none());
+    let view = server
+        .get_change(params(ChangeIdParams {
+            id: change.to_string(),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(view.matches("[applied]").count(), 2, "view: {view}");
+    assert_eq!(view.matches("[rejected]").count(), 1, "view: {view}");
+    let (c, _) = env.services.get_change(&env.owner, change).await.unwrap();
+    assert_eq!(c.status, ChangeStatus::PartiallyApplied);
+}
+
+#[tokio::test]
+async fn tool_failures_are_model_readable() {
+    let env = Env::new().await;
+    let server = mcp(&env);
+    let change = propose_three(&env).await;
+    let view = server
+        .get_change(params(ChangeIdParams {
+            id: change.to_string(),
+        }))
+        .await
+        .unwrap();
+    let ids = edit_ids_from(&view);
+
+    // Malformed ids never reach the domain: the model reads the fix.
+    let res = server
+        .resolve_change(params(ResolveParams {
+            id: "not-a-uuid".into(),
+            accept: vec![],
+            reject: vec![],
+            reason: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(res.is_error, Some(true));
+    let body = serde_json::to_string(&res).unwrap();
+    assert!(body.contains("full change uuid"), "result: {body}");
+
+    // Skipping a pending edit → domain error with its code, as text.
+    let res = server
+        .resolve_change(params(ResolveParams {
+            id: change.to_string(),
+            accept: vec![ids[0].clone()],
+            reject: vec![],
+            reason: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(res.is_error, Some(true));
+    let body = serde_json::to_string(&res).unwrap();
+    assert!(body.contains("every pending edit"), "result: {body}");
+    assert!(
+        body.contains("invalid"),
+        "result must carry the code: {body}"
+    );
+
+    // Unknown change id → readable not-found, not a panic.
+    let txt = server
+        .get_change(params(ChangeIdParams {
+            id: vctx_core::new_id().to_string(),
+        }))
+        .await
+        .unwrap();
+    assert!(txt.starts_with("error:"), "text: {txt}");
+    assert!(txt.contains("not_found"), "text: {txt}");
+
+    // Still fully pending for a real reviewer.
+    let (c, _) = env.services.get_change(&env.owner, change).await.unwrap();
+    assert_eq!(c.status, ChangeStatus::AwaitingReviewer);
+}
+
+#[tokio::test]
+async fn edit_level_agent_cannot_review() {
+    let env = Env::new().await;
+    let change = propose_three(&env).await;
+    let view = mcp(&env)
+        .get_change(params(ChangeIdParams {
+            id: change.to_string(),
+        }))
+        .await
+        .unwrap();
+    let ids = edit_ids_from(&view);
+
+    let (kid, _plain) = env
+        .services
+        .create_api_key(&env.owner, "writer-agent")
+        .await
+        .unwrap();
+    let writer = vctx_core::Principal {
+        workspace_id: env.ws,
+        key_id: kid,
+        actor: "test:writer-agent".into(),
+        kind: vctx_core::PrincipalKind::ApiKey,
+        groups: Vec::new(),
+    };
+    env.services
+        .grant_access(&env.owner, kid, None, Level::Edit)
+        .await
+        .unwrap();
+    let agent = VctxMcp::new(env.services.clone(), writer);
+
+    let res = agent
+        .resolve_change(params(ResolveParams {
+            id: change.to_string(),
+            accept: ids,
+            reject: vec![],
+            reason: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(res.is_error, Some(true));
+    let body = serde_json::to_string(&res).unwrap();
+    assert!(body.contains("forbidden"), "result: {body}");
+    // Exactly the same gate as REST: nothing moved.
+    let (c, _) = env.services.get_change(&env.owner, change).await.unwrap();
+    assert_eq!(c.status, ChangeStatus::AwaitingReviewer);
+}

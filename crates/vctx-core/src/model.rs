@@ -227,6 +227,16 @@ pub enum EditKind {
     Delete,
 }
 
+impl EditKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EditKind::Create => "create",
+            EditKind::Replace => "replace",
+            EditKind::Delete => "delete",
+        }
+    }
+}
+
 /// One proposed touch of one file inside a change.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

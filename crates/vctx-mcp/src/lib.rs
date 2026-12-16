@@ -145,6 +145,24 @@ pub struct RejectParams {
     pub reason: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ResolveParams {
+    pub id: String,
+    /// Full edit uuids to accept (from get_change).
+    pub accept: Vec<String>,
+    /// Full edit uuids to reject (from get_change).
+    pub reject: Vec<String>,
+    /// Reviewer note recorded with the decision.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Wraps tool parameters. Public so integration tests can drive tool
+/// methods directly — no protocol round-trip needed to verify behavior.
+pub fn params<T>(value: T) -> Parameters<T> {
+    Parameters(value)
+}
+
 #[tool_router]
 impl VctxMcp {
     pub fn new(services: Services, principal: Principal) -> Self {
@@ -396,7 +414,7 @@ impl VctxMcp {
     }
 
     #[tool(
-        description = "List recent changes (statuses: awaitingReviewer | applied | rejected | conflicted).",
+        description = "List recent changes (statuses: awaitingReviewer | applied | rejected | conflicted | partiallyApplied).",
         annotations(read_only_hint = true)
     )]
     async fn list_changes(
@@ -406,9 +424,9 @@ impl VctxMcp {
         let status = match p.status.as_deref() {
             Some(s) => match vctx_core::ChangeStatus::parse(s) {
                 Some(s) => Some(s),
-                None => {
-                    return fail_txt("status must be awaitingReviewer|applied|rejected|conflicted")
-                }
+                None => return fail_txt(
+                    "status must be awaitingReviewer|applied|rejected|conflicted|partiallyApplied",
+                ),
             },
             None => None,
         };
@@ -464,6 +482,89 @@ impl VctxMcp {
         match self
             .services
             .reject_change(&self.principal, uuid, Some(&reason))
+            .await
+        {
+            Ok(c) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "change {} → {}",
+                c.id,
+                c.status.as_str()
+            ))])),
+            Err(e) => fail(format!("{} ({})", e, e.code())),
+        }
+    }
+
+    #[tool(
+        description = "Show one change with its edits: each edit line is `id  kind  path  [resolution]` \
+                       plus the proposed content. Read this before resolve_change to get edit ids.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn get_change(
+        &self,
+        Parameters(ChangeIdParams { id }): Parameters<ChangeIdParams>,
+    ) -> Result<String, ErrorData> {
+        let Ok(uuid) = uuid::Uuid::parse_str(&id) else {
+            return fail_txt("id must be a full change uuid");
+        };
+        match self.services.get_change(&self.principal, uuid).await {
+            Ok((c, edits)) => {
+                let mut out = format!(
+                    "change {}  [{}]  by {}\nnote: {}\n",
+                    c.id,
+                    c.status.as_str(),
+                    c.author,
+                    if c.note.is_empty() { "(none)" } else { &c.note },
+                );
+                if let Some(r) = &c.reason {
+                    out.push_str(&format!("reason: {r}\n"));
+                }
+                out.push_str("edits:\n");
+                for e in edits {
+                    out.push_str(&format!(
+                        "  {}  {:7} {}  [{}]\n",
+                        e.id,
+                        e.kind.as_str(),
+                        e.target_path,
+                        e.resolution.as_str()
+                    ));
+                    match &e.proposed_body {
+                        Some(b) => out.push_str(&format!("    ```\n{}\n    ```\n", b.trim_end())),
+                        None => out.push_str("    (deletes the file)\n"),
+                    }
+                }
+                Ok(out)
+            }
+            Err(e) => fail_txt(format!("{} ({})", e, e.code())),
+        }
+    }
+
+    #[tool(
+        description = "Partially resolve a pending change: accept some edits, reject the rest. \
+                       Every PENDING edit must appear in exactly one of accept/reject (edit ids \
+                       from get_change). Accepted edits apply atomically like accept_change — a \
+                       merge conflict rolls the whole resolve back and parks the change as \
+                       conflicted. Needs full access on every target."
+    )]
+    pub async fn resolve_change(
+        &self,
+        Parameters(ResolveParams {
+            id,
+            accept,
+            reject,
+            reason,
+        }): Parameters<ResolveParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let parse = |s: &str| uuid::Uuid::parse_str(s).ok();
+        let Some(uuid) = parse(&id) else {
+            return fail("id must be a full change uuid");
+        };
+        let accept: Option<Vec<uuid::Uuid>> = accept.iter().map(|s| parse(s)).collect();
+        let reject: Option<Vec<uuid::Uuid>> = reject.iter().map(|s| parse(s)).collect();
+        let (Some(accept), Some(reject)) = (accept, reject) else {
+            return fail("accept/reject must be full edit uuids from get_change");
+        };
+        match self
+            .services
+            .resolve_change(&self.principal, uuid, &accept, &reject, reason.as_deref())
             .await
         {
             Ok(c) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(

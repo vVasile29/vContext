@@ -392,7 +392,7 @@ in the same workspace, community-owned (`vctx-conn-*`).
 ## 11. Build order (milestones) — status
 
 **Done (POC + M12): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
-M10 ✅ M11 ✅ M12 ✅** — REST + CLI + MCP server (13 tools) + stdio bridge +
+M10 ✅ M11 ✅ M12 ✅** — REST + CLI + MCP server (15 tools) + stdio bridge +
 per-key
 ACLs + connectors (`fs`, `git`, `web`) with scheduler + skills + structure
 files + OIDC users/roles/groups + docs/CI. Live-verified matrix in README.
@@ -495,7 +495,9 @@ and a `docker compose` smoke run.
     pending. `accept`/`reject` settle resolutions too, so state stays
     coherent across all three decisions. REST `POST /v1/changes/{id}/resolve`,
     CLI `changes resolve --accept/--reject` (prefix-expanded edit ids),
-    `changes show` prints ids + resolutions.
+    `changes show` prints ids + resolutions; MCP parity with `get_change`
+    (reviewable edit list) + `resolve_change` (15 tools), driven directly
+    in tests.
     *(done — 6-case integration suite: mixed outcome, all-accept/all-reject
     collapse to `applied`/`rejected`, plain accept/reject settle resolutions,
     decision-validation matrix, conflict rollback + conflicted-recovery

@@ -22,6 +22,7 @@ testcontainers = "0.29"
 vctx-connectors.workspace = true
 vctx-git.workspace = true
 vctx-server.workspace = true
+vctx-mcp.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 axum.workspace = true
