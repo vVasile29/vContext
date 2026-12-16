@@ -373,7 +373,7 @@ impl Connector for WebConnector {
         });
         let client = reqwest::Client::builder()
             .redirect(policy)
-            .user_agent("vcontext-crawler/0.1 (+https://github.com/vava0000/vcontext)")
+            .user_agent("vcontext-crawler/0.1 (+https://github.com/vVasile29/vContext)")
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| ConnectorError::Transport(e.to_string()))?;
