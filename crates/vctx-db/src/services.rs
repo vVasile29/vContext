@@ -25,6 +25,7 @@ use crate::nodes;
 use crate::pool::Db;
 use crate::search::{self, SearchRequest};
 use crate::sources;
+use crate::users;
 use vctx_core::embed::Embedder;
 use vctx_core::skill::{self, SkillMeta};
 
@@ -172,6 +173,25 @@ impl Services {
         node_id: Option<Id>,
         level: Level,
     ) -> vctx_core::Result<()> {
+        self.grant_principal(p, PrincipalKind::ApiKey.as_str(), key_id, node_id, level)
+            .await
+    }
+
+    /// Grant on any principal namespace (`api_key|user|group`). Governance
+    /// is the same owner gate — one rule, every principal kind.
+    pub async fn grant_principal(
+        &self,
+        p: &Principal,
+        ptype: &str,
+        key_id: Id,
+        node_id: Option<Id>,
+        level: Level,
+    ) -> vctx_core::Result<()> {
+        if !matches!(ptype, "api_key" | "user" | "group") {
+            return Err(Error::Invalid(
+                "grants address api_key|user|group principals".into(),
+            ));
+        }
         self.require_owner(p, "granting access").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         if let Some(nid) = node_id {
@@ -180,50 +200,152 @@ impl Services {
                 return Err(Error::Invalid("grants address folders".into()));
             }
         }
-        acl::grant(
-            &mut tx,
-            p.workspace_id,
-            PrincipalKind::ApiKey.as_str(),
-            key_id,
-            node_id,
-            level,
-        )
-        .await?;
+        acl::grant(&mut tx, p.workspace_id, ptype, key_id, node_id, level).await?;
         tx.commit().await.map_err(crate::err::e)?;
         tracing::info!(key = %key_id, level = level.as_str(), node = ?node_id, "access granted");
         Ok(())
     }
 
-    /// Remove a direct grant (or the baseline row). Key reverts to owner
-    /// default when its baseline goes.
+    /// Remove a direct grant (or the baseline row). The principal reverts
+    /// to its default (owner baseline for keys; role baseline for users).
     pub async fn revoke_access(
         &self,
         p: &Principal,
         key_id: Id,
         node_id: Option<Id>,
     ) -> vctx_core::Result<bool> {
+        self.revoke_principal(p, PrincipalKind::ApiKey.as_str(), key_id, node_id)
+            .await
+    }
+
+    pub async fn revoke_principal(
+        &self,
+        p: &Principal,
+        ptype: &str,
+        key_id: Id,
+        node_id: Option<Id>,
+    ) -> vctx_core::Result<bool> {
         self.require_owner(p, "revoking access").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let removed = acl::revoke(&mut tx, PrincipalKind::ApiKey.as_str(), key_id, node_id).await?;
+        let removed = acl::revoke(&mut tx, ptype, key_id, node_id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(removed)
     }
 
-    /// Everything a key can see: baseline + direct grants with paths.
+    /// Everything a principal can see: baseline + direct grants with paths.
     pub async fn list_access(
         &self,
         p: &Principal,
         key_id: Id,
     ) -> vctx_core::Result<Vec<(String, String)>> {
+        self.list_access_for(p, PrincipalKind::ApiKey.as_str(), key_id)
+            .await
+    }
+
+    pub async fn list_access_for(
+        &self,
+        p: &Principal,
+        ptype: &str,
+        key_id: Id,
+    ) -> vctx_core::Result<Vec<(String, String)>> {
         self.require_owner(p, "listing access").await?;
         let mut conn = self.db.pool().acquire().await.map_err(crate::err::e)?;
-        acl::list_grants(
-            &mut conn,
+        acl::list_grants(&mut conn, p.workspace_id, ptype, key_id).await
+    }
+
+    // ------------------------------------------------- members, groups, roles
+
+    pub async fn list_members(&self, p: &Principal) -> vctx_core::Result<Vec<users::Member>> {
+        self.require_owner(p, "listing members").await?;
+        users::list_members(self.db.pool(), p.workspace_id).await
+    }
+
+    /// Pre-provision a member (matched/linked at first OIDC login by
+    /// subject, else email) or update the role of an existing one.
+    pub async fn add_member(
+        &self,
+        p: &Principal,
+        subject: Option<&str>,
+        email: Option<&str>,
+        display: Option<&str>,
+        role: &str,
+    ) -> vctx_core::Result<Id> {
+        self.require_owner(p, "managing members").await?;
+        users::add_member(
+            self.db.pool(),
             p.workspace_id,
-            PrincipalKind::ApiKey.as_str(),
-            key_id,
+            subject,
+            email,
+            display,
+            role,
         )
         .await
+    }
+
+    /// Change a role, refusing to strand the workspace without an owner.
+    pub async fn set_member_role(
+        &self,
+        p: &Principal,
+        user_id: Id,
+        role: &str,
+    ) -> vctx_core::Result<bool> {
+        self.require_owner(p, "managing members").await?;
+        if role != "owner" && self.is_last_owner(p.workspace_id, user_id).await? {
+            return Err(Error::Conflict(
+                "refusing to demote the last owner user".into(),
+            ));
+        }
+        users::set_role(self.db.pool(), p.workspace_id, user_id, role).await
+    }
+
+    pub async fn remove_member(&self, p: &Principal, user_id: Id) -> vctx_core::Result<bool> {
+        self.require_owner(p, "managing members").await?;
+        if self.is_last_owner(p.workspace_id, user_id).await? {
+            return Err(Error::Conflict(
+                "refusing to remove the last owner user".into(),
+            ));
+        }
+        users::remove_member(self.db.pool(), p.workspace_id, user_id).await
+    }
+
+    async fn is_last_owner(&self, ws: Id, user_id: Id) -> vctx_core::Result<bool> {
+        let rows = users::list_members_raw(self.db.pool(), ws).await?;
+        let owners: Vec<Id> = rows
+            .iter()
+            .filter(|m| m.role == "owner")
+            .map(|m| m.user_id)
+            .collect();
+        Ok(owners.len() == 1 && owners[0] == user_id)
+    }
+
+    pub async fn list_groups(&self, p: &Principal) -> vctx_core::Result<Vec<users::Group>> {
+        // Any member may see the roster; managing access to groups is
+        // done through grants (owner-gated like everything else).
+        self.require_owner(p, "listing groups").await?;
+        users::list_groups(self.db.pool(), p.workspace_id).await
+    }
+
+    pub async fn get_baselines(&self, p: &Principal) -> vctx_core::Result<(Level, Level)> {
+        self.require_owner(p, "reading workspace settings").await?;
+        users::baselines(self.db.pool(), p.workspace_id).await
+    }
+
+    pub async fn set_baselines(
+        &self,
+        p: &Principal,
+        admin: Level,
+        member: Level,
+    ) -> vctx_core::Result<()> {
+        self.require_owner(p, "changing workspace settings").await?;
+        users::set_baselines(self.db.pool(), p.workspace_id, admin, member).await
+    }
+
+    /// Role of the acting principal when it is a user (None for keys).
+    pub async fn actor_role(&self, p: &Principal) -> vctx_core::Result<Option<String>> {
+        if p.kind != PrincipalKind::User {
+            return Ok(None);
+        }
+        users::get_role(self.db.pool(), p.workspace_id, p.key_id).await
     }
 
     // ------------------------------------------------------------------ tree
@@ -446,7 +568,15 @@ impl Services {
             self.require(p, pid, Level::Read, "folder").await?;
         }
         let full = self.baseline(p).await? == Level::Full;
-        nodes::list_children(self.db.pool(), p.workspace_id, p.key_id, full, parent).await
+        nodes::list_children(
+            self.db.pool(),
+            p.workspace_id,
+            p.kind.as_str(),
+            p.key_id,
+            full,
+            parent,
+        )
+        .await
     }
 
     /// One page of a folder listing. `limit` is the caller's page size;
@@ -465,6 +595,7 @@ impl Services {
         let rows = nodes::list_children_page(
             self.db.pool(),
             p.workspace_id,
+            p.kind.as_str(),
             p.key_id,
             full,
             parent,
@@ -919,6 +1050,7 @@ impl Services {
             key_id: src.id,
             actor: format!("source:{}", src.name),
             kind: PrincipalKind::Source,
+            groups: Vec::new(),
         }
     }
 
@@ -942,6 +1074,7 @@ impl Services {
             key_id: import_principal,
             actor: "git".into(),
             kind: PrincipalKind::Git,
+            groups: Vec::new(),
         }
     }
 

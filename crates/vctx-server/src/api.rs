@@ -28,11 +28,20 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    pub(crate) fn unauthorized(msg: &str) -> Self {
+    pub(crate) fn unauthorized(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
-            message: msg.to_string(),
+            message: msg.into(),
+            details: None,
+        }
+    }
+
+    pub(crate) fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: msg.into(),
             details: None,
         }
     }
@@ -518,6 +527,10 @@ pub async fn grant(
     principal: Authed,
     Json(req): Json<GrantReq>,
 ) -> ApiResult<serde_json::Value> {
+    // `principalType|principalId` address any grantable principal;
+    // `keyId` remains the shorthand for api keys.
+    let (ptype, pid) =
+        resolve_grant_target(req.principal_type.as_deref(), req.principal_id, req.key_id)?;
     let level = parse_level(&req.level)?;
     let node_id = match req
         .path
@@ -528,13 +541,41 @@ pub async fn grant(
         None => None,
     };
     services(&state)
-        .grant_access(&principal, req.key_id, node_id, level)
+        .grant_principal(&principal, ptype, pid, node_id, level)
         .await?;
     Ok(Json(json!({
-        "keyId": req.key_id,
+        "principalType": ptype,
+        "principalId": pid,
         "path": req.path.unwrap_or_else(|| "(workspace)".into()),
         "level": level.as_str(),
     })))
+}
+
+/// Grant target resolution: explicit typed pair, or the legacy `keyId`
+/// shorthand meaning `api_key`.
+fn resolve_grant_target(
+    ptype: Option<&str>,
+    pid: Option<Uuid>,
+    key_id: Option<Uuid>,
+) -> Result<(&'static str, Uuid), ApiError> {
+    let bad = |m: &str| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: m.into(),
+        details: None,
+    };
+    match (ptype, pid, key_id) {
+        (Some(t), Some(id), _) => match t {
+            // Re-match to static literals: the borrowed `t` is not 'static.
+            "api_key" => Ok(("api_key", id)),
+            "user" => Ok(("user", id)),
+            "group" => Ok(("group", id)),
+            _ => Err(bad("principalType must be api_key|user|group")),
+        },
+        (None, None, Some(k)) => Ok(("api_key", k)),
+        (None, None, None) => Err(bad("send keyId, or principalType with principalId")),
+        _ => Err(bad("principalType and principalId must be sent together")),
+    }
 }
 
 /// DELETE /v1/acls — remove a direct grant or the baseline row.
@@ -543,6 +584,8 @@ pub async fn revoke(
     principal: Authed,
     Json(req): Json<RevokeReq>,
 ) -> ApiResult<serde_json::Value> {
+    let (ptype, pid) =
+        resolve_grant_target(req.principal_type.as_deref(), req.principal_id, req.key_id)?;
     let node_id = match req
         .path
         .as_deref()
@@ -552,16 +595,21 @@ pub async fn revoke(
         None => None,
     };
     let removed = services(&state)
-        .revoke_access(&principal, req.key_id, node_id)
+        .revoke_principal(&principal, ptype, pid, node_id)
         .await?;
     Ok(Json(json!({ "removed": removed })))
 }
 
-/// GET /v1/acls?keyId=... — everything one key can see.
+/// GET /v1/acls?keyId=... or ?principalType=user&principalId=...
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessQuery {
-    pub key_id: Uuid,
+    #[serde(default)]
+    pub key_id: Option<Uuid>,
+    #[serde(default)]
+    pub principal_type: Option<String>,
+    #[serde(default)]
+    pub principal_id: Option<Uuid>,
 }
 
 pub async fn list_access(
@@ -569,12 +617,129 @@ pub async fn list_access(
     principal: Authed,
     Query(q): Query<AccessQuery>,
 ) -> ApiResult<serde_json::Value> {
-    let grants = services(&state).list_access(&principal, q.key_id).await?;
+    let (ptype, pid) = resolve_grant_target(q.principal_type.as_deref(), q.principal_id, q.key_id)?;
+    let grants = services(&state)
+        .list_access_for(&principal, ptype, pid)
+        .await?;
     let items: Vec<_> = grants
         .into_iter()
         .map(|(path, level)| json!({ "path": path, "level": level }))
         .collect();
     Ok(Json(json!({ "grants": items })))
+}
+
+// ------------------------------------------------------- members & identity
+
+/// GET /v1/me — who this token is: kind, role, mirrored groups.
+pub async fn me(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let role = services(&state).actor_role(&principal).await?;
+    let groups = vctx_db::users::group_names(
+        services(&state).db_pool(),
+        principal.workspace_id,
+        &principal.groups,
+    )
+    .await?;
+    Ok(Json(json!({
+        "id": principal.key_id,
+        "kind": principal.kind,
+        "actor": principal.actor,
+        "workspaceId": principal.workspace_id,
+        "role": role,
+        "groups": groups,
+    })))
+}
+
+/// GET /v1/members — the workspace roster (owner).
+pub async fn list_members(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        json!({ "members": services(&state).list_members(&principal).await? }),
+    ))
+}
+
+/// POST /v1/members — pre-provision a member or update their role (owner).
+pub async fn add_member(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<AddMemberReq>,
+) -> ApiResult<serde_json::Value> {
+    let user_id = services(&state)
+        .add_member(
+            &principal,
+            req.subject.as_deref(),
+            req.email.as_deref(),
+            req.display.as_deref(),
+            &req.role,
+        )
+        .await?;
+    Ok(Json(json!({ "userId": user_id, "role": req.role })))
+}
+
+/// PATCH /v1/members/{id} — change a role (owner; last owner protected).
+pub async fn set_member_role(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<SetRoleReq>,
+) -> ApiResult<serde_json::Value> {
+    let changed = services(&state)
+        .set_member_role(&principal, id, &req.role)
+        .await?;
+    Ok(Json(json!({ "changed": changed, "role": req.role })))
+}
+
+/// DELETE /v1/members/{id} — revoke membership and direct grants (owner).
+pub async fn remove_member(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<serde_json::Value> {
+    let removed = services(&state).remove_member(&principal, id).await?;
+    Ok(Json(json!({ "removed": removed })))
+}
+
+/// GET /v1/groups — workspace groups mirrored from the IdP (owner).
+pub async fn list_groups(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        json!({ "groups": services(&state).list_groups(&principal).await? }),
+    ))
+}
+
+/// GET/PUT /v1/workspace — role baselines (owner).
+pub async fn get_workspace(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let (admin, member) = services(&state).get_baselines(&principal).await?;
+    Ok(Json(json!({
+        "id": principal.workspace_id,
+        "adminBaseline": admin.as_str(),
+        "memberBaseline": member.as_str(),
+    })))
+}
+
+pub async fn update_workspace(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<WorkspaceSettingsReq>,
+) -> ApiResult<serde_json::Value> {
+    let admin = parse_level(&req.admin_baseline)?;
+    let member = parse_level(&req.member_baseline)?;
+    services(&state)
+        .set_baselines(&principal, admin, member)
+        .await?;
+    Ok(Json(json!({
+        "adminBaseline": admin.as_str(),
+        "memberBaseline": member.as_str(),
+    })))
 }
 
 pub async fn reindex(

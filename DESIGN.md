@@ -391,12 +391,13 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M10): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅ M10 ✅** — REST + CLI + MCP
-server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`,
-`web`) with scheduler + skills + structure files + docs/CI. Live-verified
-matrix in README. Post-POC backlog (spec'd, not built):
+**Done (POC + M11): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
+M10 ✅ M11 ✅** — REST + CLI + MCP server (13 tools) + stdio bridge + per-key
+ACLs + connectors (`fs`, `git`, `web`) with scheduler + skills + structure
+files + OIDC users/roles/groups + docs/CI. Live-verified matrix in README.
+Post-POC backlog (spec'd, not built):
 connector LLM-merge mode, remote git URLs,
-users/groups (same `Principal` shape), conversational agent/Slack (§9).
+conversational agent/Slack (§9).
 
 1. **M0 skeleton** — workspace, server boots, migrations, `node` CRUD + tree,
    JWT auth, `ls/cat/put` via REST+CLI. *(walking skeleton)*
@@ -460,6 +461,27 @@ and a `docker compose` smoke run.
     *(done — 56 tests: cursor codec unit tests, integration suite for
     dense-ACL paging, ledger walk, idempotency store, files-target; live
     curl matrix replayed end to end)*
+12. **M11 users, groups & roles (OIDC)** — people become first-class
+    principals without adding a second enforcement path. `user` (global,
+    keyed by the IdP `subject`, JIT-provisioned and linked to a by-email
+    invite) + `workspace_user` (role `owner|admin|member`) + workspace-scoped
+    `"group"` mirrored from the token's groups on every login. A user's
+    baseline comes from their role (`owner`⇒full, `admin`⇒`admin_baseline`,
+    `member`⇒`member_baseline`), never the key's "absent⇒full" default;
+    effective level is `max(role, own grants, group grants)` computed in the
+    **same** SQL the keys use. `auth.rs` gained one `resolve()` shared by REST
+    and MCP: keys are a lookup, JWTs go through JWKS validation (RS256, `iss`,
+    expiry, optional `aud`, kid-triggered refresh) + membership resolution —
+    the token proves *who*, a membership row decides *whether*. REST
+    `/v1/me|/members|/groups|/workspace`, typed grant targets
+    (`principalType|principalId`), CLI `me|members|groups|workspace`,
+    `X-Workspace` for multi-workspace users.
+    *(done — OIDC unit tests (merge groups+realm roles, reject
+    wrong-issuer/expired/`alg:none`) + 7-case users_groups integration suite
+    (membership required, JIT email-link, role baselines, `none` hides all,
+    user+group grants widen, group-resync revokes, last-owner guard,
+    multi-workspace refusal); full HTTP live matrix with minted RS256 tokens
+    over a test JWKS, REST and CLI; `docs/keycloak.md`)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*

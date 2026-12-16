@@ -1,0 +1,123 @@
+# Wiring Keycloak (OIDC login for people)
+
+API keys authenticate **agents**. People sign in with your identity provider.
+vContext validates Keycloak access tokens *locally* against the realm's JWKS
+— no sessions, no callbacks to store — then maps the identity to a workspace
+membership. The token proves **who**; a `workspace_user` row decides
+**whether**. If OIDC is not configured the server still runs, keys only.
+
+This guide targets `https://login.vasile.digital`. Adapt the realm/client
+names to taste.
+
+## 1. Create a client
+
+In the Keycloak admin console (your realm, e.g. `vcontext`):
+
+1. **Clients → Create client**
+   - Client ID: `vcontext`
+   - Client authentication: **On** (confidential) *or* Off (public) — both
+     work for bearer validation; vContext only ever *verifies* tokens.
+   - Enable: **Direct access grants** (so `curl`/password and the resource-
+     owner flow can mint a token for testing).
+2. **Advanced → Valid redirect URIs / Web origins**: add your vContext web
+   app / CLI callback if you use the browser login flow. For pure bearer
+   validation this is not required by vContext itself.
+
+No signing-key changes are needed — vContext reads the realm JWKS.
+
+## 2. Put users into groups (optional, but this is the point)
+
+Create **Groups** in the realm (e.g. `eng`, `staff`, `leadership`). Assign
+people. These names become vContext **group principals** you can grant folder
+access to (`vctx groups` lists what has been mirrored). A user's groups are
+re-read from their token on every login, so IdP membership is the source of
+truth.
+
+## 3. Get the group names into the token
+
+By default a Keycloak token does **not** carry group memberships. Add a
+mapper so vContext can see them:
+
+- **Client `vcontext` → Client scopes → `vcontext-dedicated` → Add mapping →
+  By configuration → Group Membership**
+  - Token claim name: `groups`
+  - Full group path: **Off** (so the claim is `["eng","staff"]`, not
+    `["/eng","/staff"]`)
+
+vContext reads the `groups` claim **and** `realm_access.roles`, merges and
+dedupes them into the principal's groups. Groups only ever *widen* access
+through explicit grants, so extra IdP-internal roles are inert.
+
+> To use a different claim name, set `VCTX_OIDC_GROUPS_CLAIM`. Only the
+> literal `groups` claim (and `realm_access.roles`) are read; the value is
+> `groups` unless you have installed your own claim via a custom mapper named
+> something else and want that merged too — usually leave it.
+
+## 4. Tell vContext about the realm (env)
+
+| Env | Example | Notes |
+|---|---|---|
+| `VCTX_OIDC_ISSUER` | `https://login.vasile.digital/realms/vcontext` | **Enables OIDC.** Must exactly match the token `iss`. |
+| `VCTX_OIDC_JWKS_URL` | *(default `{issuer}/protocol/openid-connect/certs`)* | Override only if your certs path differs. |
+| `VCTX_OIDC_CLIENT_ID` | `vcontext` | If set, must appear in the token `aud`; omit to skip audience checks. |
+| `VCTX_OIDC_GROUPS_CLAIM` | `groups` | Claim holding group names (default `groups`). |
+
+Validation is RS256 against the JWKS (cached; refetched on an unknown `kid`,
+so key rotation is automatic), plus `iss` and expiry. jsonwebtoken allows a
+60-second clock-skew leeway, so keep NTP on.
+
+```bash
+export VCTX_DB_URL=postgres://vctx:vctx@localhost:5433/vcontext
+export VCTX_OIDC_ISSUER=https://login.vasile.digital/realms/vcontext
+export VCTX_OIDC_CLIENT_ID=vcontext
+# VCTX_OIDC_JWKS_URL defaults to the realm certs endpoint
+vctx-server
+# log line: "OIDC enabled — user tokens accepted  issuer=…"
+```
+
+## 5. Mint a token (verification, or headless clients)
+
+```bash
+TOKEN=$(curl -s -X POST \
+  https://login.vasile.digital/realms/vcontext/protocol/openid-connect/token \
+  -d grant_type=password \
+  -d client_id=vcontext \
+  -d client_secret=<secret-if-confidential> \
+  -d username=dana -d password=… \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
+```
+
+The first login of a person who has never been added returns **403** —
+*"`dana@…` is not a member of this workspace; ask an owner to add them"*.
+
+## 6. Add them to a workspace (once, as the owner key)
+
+Invite by email; the subject links automatically on that first login:
+
+```bash
+export VCTX_KEY=vctx_live_…              # the owner API key
+vctx members add --email dana@vasile.digital --role member
+vctx members list                         # dana appears once she logs in
+
+# coarse switch
+vctx members role <userId> admin
+
+# fine switch — grant a group a folder subtree
+vctx groups                               # eng mirrored from Keycloak?
+# PUT /v1/acls {principalType:"group", principalId:<eng id>, path:"proj", level:"edit"}
+
+# workspace-wide defaults for each role
+vctx workspace set --admin edit --member read
+```
+
+## Trust model, in one breath
+
+- OIDC verifies identity; membership (`workspace_user`) authorizes the
+  workspace; role sets the baseline; ACL grants (to the user or their groups)
+  only widen it — the **same** evaluator API keys go through, so the rules
+  hold on every request regardless of transport.
+- A revoked user loses access when their token expires or the IdP stops
+  issuing it; removing their membership (or their IdP group) bites at their
+  **next** authenticated request. Nothing is cached across requests.

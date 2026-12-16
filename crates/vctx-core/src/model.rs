@@ -24,6 +24,10 @@ pub struct Principal {
     pub actor: String,
     /// Which ACL principal namespace `key_id` lives in.
     pub kind: PrincipalKind,
+    /// Workspace group ids this principal belongs to (OIDC users only;
+    /// empty for keys and sources). Widens grants in the ACL evaluation.
+    #[serde(default)]
+    pub groups: Vec<Id>,
 }
 
 /// Principal namespaces. Both are addressed by the same ACL table: a
@@ -35,6 +39,10 @@ pub enum PrincipalKind {
     ApiKey,
     Source,
     Git,
+    /// A workspace member authenticated via OIDC (Keycloak). ACL grants
+    /// may also address `group` principals; a user's effective level is
+    /// max(role baseline, own grants, group grants) — computed in SQL.
+    User,
 }
 
 impl PrincipalKind {
@@ -43,6 +51,7 @@ impl PrincipalKind {
             PrincipalKind::ApiKey => "api_key",
             PrincipalKind::Source => "source",
             PrincipalKind::Git => "git",
+            PrincipalKind::User => "user",
         }
     }
 }

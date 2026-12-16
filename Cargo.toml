@@ -47,6 +47,7 @@ diffy = "0.4"
 sha2 = "0.10"
 sha1 = "0.10"
 hex = "0.4"
+jsonwebtoken = "9"
 # errors + logging
 thiserror = "2"
 async-trait = "0.1"

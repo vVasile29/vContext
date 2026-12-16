@@ -170,6 +170,7 @@ async fn acl_ladder_hides_reads_and_gates_writes() {
         key_id: kid,
         actor: "test:agent".into(),
         kind: vctx_core::PrincipalKind::ApiKey,
+        groups: Vec::new(),
     };
 
     // baseline none: everything hidden, nothing writable
@@ -279,6 +280,7 @@ async fn search_respects_acl_visibility() {
         key_id: kid,
         actor: "test:nosey".into(),
         kind: vctx_core::PrincipalKind::ApiKey,
+        groups: Vec::new(),
     };
     env.services
         .grant_access(&env.owner, kid, None, Level::None)

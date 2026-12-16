@@ -1,11 +1,15 @@
-//! Access-control evaluation (DESIGN.md §4.4, POC: api-key principals).
+//! Access-control evaluation (DESIGN.md §4.4) — the single choke point
+//! every transport funnels through, so the rules hold on every request.
 //!
 //! Rules, exactly:
-//! - No workspace-scope row  ⇒ owner baseline (`full`) everywhere.
-//! - A workspace-scope row sets the baseline (`none|read|edit|full`).
-//! - Node grants widen from their node downward; the effective level is
-//!   the MAX over baseline + grants on self or any ancestor, so deeper
-//!   grants can widen but can never narrow an inherited wider access.
+//! - API keys/sources/git with NO workspace-scope row ⇒ owner baseline
+//!   (`full`). Users NEVER get that default: their baseline comes from
+//!   their workspace ROLE (owner ⇒ full; admin ⇒ workspace.admin_baseline;
+//!   member ⇒ workspace.member_baseline), optionally widened by an explicit
+//!   baseline ACL row for themselves or their groups.
+//! - Node grants widen from their node downward. The effective level is
+//!   the MAX over baseline + grants for the principal AND its groups, on
+//!   self or any ancestor — deeper grants widen, never narrow.
 
 use sqlx::PgConnection;
 use sqlx::Row;
@@ -31,13 +35,52 @@ fn from_rank(r: i32) -> Level {
     }
 }
 
-/// The principal's workspace baseline. Absent ⇒ Full (owner default).
+/// The principal's workspace baseline.
+///
+/// * Users: max(role baseline, explicit baseline rows for the user or
+///   its groups). No membership row at all ⇒ `None` — deny by default.
+/// * Everyone else (keys/sources/git): the workspace-scope ACL row, or
+///   `Full` when absent (owner default, backward compatible).
 pub async fn baseline(
     conn: &mut PgConnection,
     ws: Id,
     ptype: &str,
     key: Id,
 ) -> vctx_core::Result<Level> {
+    if ptype == "user" {
+        // Params: $1 ws, $2 user id. Role-derived + explicit user/group
+        // baseline rows, maxed; -1 means "no membership anywhere".
+        let row = sqlx::query(
+            "SELECT COALESCE(MAX(r), -1) AS r FROM ( \
+               SELECT CASE wu.role \
+                        WHEN 'owner' THEN 3 \
+                        WHEN 'admin' THEN CASE w.admin_baseline \
+                          WHEN 'full' THEN 3 WHEN 'edit' THEN 2 WHEN 'read' THEN 1 ELSE 0 END \
+                        ELSE CASE w.member_baseline \
+                          WHEN 'full' THEN 3 WHEN 'edit' THEN 2 WHEN 'read' THEN 1 ELSE 0 END \
+                      END AS r \
+               FROM workspace_user wu JOIN workspace w ON w.id = wu.workspace_id \
+               WHERE wu.workspace_id = $1 AND wu.user_id = $2 \
+               UNION ALL \
+               SELECT CASE a.level \
+                        WHEN 'full' THEN 3 WHEN 'edit' THEN 2 WHEN 'read' THEN 1 ELSE 0 END AS r \
+               FROM acl a \
+               WHERE a.workspace_id = $1 AND a.node_id IS NULL AND ( \
+                   (a.principal_type = 'user' AND a.principal_id = $2) \
+                   OR (a.principal_type = 'group' AND a.principal_id IN ( \
+                        SELECT wug.group_id FROM workspace_user_group wug \
+                        JOIN \"group\" g ON g.id = wug.group_id \
+                        WHERE wug.user_id = $2 AND g.workspace_id = $1))) \
+             ) x",
+        )
+        .bind(ws)
+        .bind(key)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(e)?;
+        let r: i32 = row.try_get("r").map_err(e)?;
+        return Ok(if r < 0 { Level::None } else { from_rank(r) });
+    }
     let row = sqlx::query(
         "SELECT level FROM acl WHERE workspace_id = $1 AND node_id IS NULL \
          AND principal_type = $3 AND principal_id = $2",
@@ -77,7 +120,12 @@ pub async fn effective(
          ) \
          SELECT COALESCE(max(CASE a.level WHEN 'full' THEN 3 WHEN 'edit' THEN 2 WHEN 'read' THEN 1 ELSE 0 END), -1) AS r \
          FROM acl a \
-         WHERE a.principal_type = $2 AND a.principal_id = $3 AND a.node_id IN (SELECT id FROM up)",
+         WHERE a.node_id IN (SELECT id FROM up) AND ( \
+             (a.principal_type = $2 AND a.principal_id = $3) \
+             OR (a.principal_type = 'group' AND a.principal_id IN ( \
+                  SELECT wug.group_id FROM workspace_user_group wug \
+                  JOIN \"group\" g ON g.id = wug.group_id \
+                  WHERE wug.user_id = $3 AND g.workspace_id = $1)))",
     )
     .bind(ws)
     .bind(ptype)
@@ -206,22 +254,28 @@ pub async fn list_grants(
         .collect())
 }
 
-/// SQL fragment computing the subtree a key may read (its granted nodes
-/// and everything below). Prepend after `PATHS_CTE` in list/search queries;
-/// pair with [`READABLE_PRED`]. CTE params: ws `$1`, key `$2`.
+/// SQL fragment computing the subtree a principal may read (its grants,
+/// its groups' grants, and everything below). Prepend after `PATHS_CTE` in
+/// list/search queries; pair with [`READABLE_PRED`].
+/// CTE params: ws `$1`, principal type `$2`, principal id `$3`.
+/// (The group sub-select matches nothing for non-user principals.)
 pub const READABLE_CTES: &str = ", granted AS ( \
-    SELECT node_id AS id FROM acl \
-      WHERE workspace_id = $1 AND principal_type = 'api_key' AND principal_id = $2 \
-        AND level <> 'none' AND node_id IS NOT NULL \
+    SELECT a.node_id AS id FROM acl a \
+      WHERE a.workspace_id = $1 AND a.level <> 'none' AND a.node_id IS NOT NULL \
+        AND ( (a.principal_type = $2 AND a.principal_id = $3) \
+           OR (a.principal_type = 'group' AND a.principal_id IN ( \
+                SELECT wug.group_id FROM workspace_user_group wug \
+                JOIN \"group\" g ON g.id = wug.group_id \
+                WHERE wug.user_id = $3 AND g.workspace_id = $1)) ) \
   ), readable AS ( \
     SELECT id FROM granted \
     UNION \
     SELECT c.id FROM node c JOIN readable r ON c.parent_id = r.id WHERE c.deleted_at IS NULL \
   )";
 
-/// Predicate for `node n`: full-baseline keys see everything, others only
-/// the readable subtree. Param `$3` is the `$full` boolean.
-pub const READABLE_PRED: &str = "($3::bool OR n.id IN (SELECT id FROM readable))";
+/// Predicate for `node n`: full-baseline principals see everything, others
+/// only the readable subtree. Param `$4` is the `$full` boolean.
+pub const READABLE_PRED: &str = "($4::bool OR n.id IN (SELECT id FROM readable))";
 
 /// Guard helper: enforce `min` on a node given the fetched node — missing
 /// read access *hides* (not found), insufficient write shows as forbidden.

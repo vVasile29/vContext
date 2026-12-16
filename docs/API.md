@@ -3,10 +3,15 @@
 Base URL: `http://<host>:<port>` — JSON everywhere, camelCase on the wire.
 
 **Auth.** Every `/v1` route except `POST /v1/admin/init` requires
-`Authorization: Bearer vctx_live_...`. Keys map to a principal whose access
-is evaluated per node (`none | read | edit | full`; grants widen downward;
-no ACL rows = owner). Reads you lack are **hidden** (404); writes you lack
-are **forbidden** (403).
+`Authorization: Bearer <token>`, where the token is either an API key
+(`vctx_live_...`) or an OIDC access token (a JWT, verified against the
+configured IdP's JWKS). Either maps to a principal whose access is evaluated
+per node (`none | read | edit | full`; grants widen downward; a key with no
+ACL rows = owner, a user's baseline from their workspace **role**). Reads you
+lack are **hidden** (404); writes you lack are **forbidden** (403). A user who
+belongs to several workspaces selects one with the `X-Workspace: <uuid>`
+header; without it a multi-workspace login is refused (403) rather than
+guessed.
 
 **Errors.**
 
@@ -104,12 +109,37 @@ every query lands in the retrieval log.
 |---|---|
 | `GET /v1/keys` | `{keys: [{id, name, revokedAt, current}]}` |
 | `POST /v1/keys` | `{name}` → `{id, name, key, shownOnce}` — plaintext appears exactly once. Needs owner. |
-| `GET /v1/acls?keyId=` | `{grants: [{path, level}]}` (`"(workspace)"` = baseline row) |
-| `PUT /v1/acls` | `{keyId, path?, level}` — grant on folder subtree; omit `path` to set the workspace baseline. Needs owner. |
-| `DELETE /v1/acls` | `{keyId, path?}` → `{removed}`. Baseline removal restores owner default. |
+| `GET /v1/acls?keyId=` | `{grants: [{path, level}]}` (`"(workspace)"` = baseline row). Also accepts `?principalType=user&principalId=` or `?principalType=group&principalId=`. |
+| `PUT /v1/acls` | `{keyId, path?, level}` — `keyId` is the api-key shorthand; to address a person or group send `{principalType: "user"\|"group", principalId, path?, level}`. Grant on a folder subtree; omit `path` to set the workspace baseline. Needs owner. |
+| `DELETE /v1/acls` | `{keyId, path?}` (or `principalType`/`principalId`) → `{removed}`. Baseline removal restores the principal's default (owner for keys; role for users). |
 
 Levels: `none < read < edit < full`. Effective level = max(baseline,
-grants on self or ancestors) — deeper grants widen, never narrow.
+grants on self or ancestors, **grants on any group you belong to**) — deeper
+grants widen, never narrow. Only `api_key`, `user`, `group` are grantable;
+connector/git principals are managed through their source.
+
+## People: members, groups & workspace
+
+Governance endpoints (owner role unless noted). A user token authenticates
+against the same ACL engine as a key — see [Auth](#vcontext-http-api).
+
+| | |
+|---|---|
+| `GET /v1/me` | `{id, kind: "api_key"\|"user", actor, workspaceId, role, groups}` — who this token is (any authenticated principal; `role` is null for keys) |
+| `GET /v1/members` | `{members: [{userId, subject, email, display, role, createdAt}]}` — owners first. Needs owner. |
+| `POST /v1/members` | `{subject?, email?, display?, role}` → `{userId, role}`. Pre-provisions by email (invite before first login) and/or IdP subject; re-posting updates the role. Needs owner. |
+| `PATCH /v1/members/{id}` | `{role}` — change role; refuses to demote the last owner user (409). Needs owner. |
+| `DELETE /v1/members/{id}` | `{removed}` — revokes membership **and** the user's direct grants; refuses to remove the last owner user. Needs owner. |
+| `GET /v1/groups` | `{groups: [{id, name, members: [userId]}]}` — groups mirrored from IdP tokens. Needs owner. |
+| `GET /v1/workspace` | `{id, adminBaseline, memberBaseline}` — role baselines. Needs owner. |
+| `PUT /v1/workspace` | `{adminBaseline, memberBaseline}` → echoes them. Needs owner. |
+
+On OIDC login the user's identity is JIT-provisioned and linked to any
+by-email invite (by subject, then email), and group membership is **replaced**
+from the token's groups (plus realm roles) — so removing someone from an IdP
+group drops the access those group grants gave, at their next authenticated
+request. See `docs/keycloak.md` to wire an IdP.
+
 
 ## Sources (continuous updates)
 

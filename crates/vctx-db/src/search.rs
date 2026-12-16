@@ -120,7 +120,8 @@ impl HitRow {
 }
 
 /// ACL SQL pieces per restriction state: extra CTEs, a predicate, and the
-/// first free placeholder (restricted keys consume `$2` key / `$3` full).
+/// first free placeholder (restricted principals consume `$2` ptype /
+/// `$3` id / `$4` full).
 fn acl_pieces(full: bool) -> (String, String, u8) {
     if full {
         (String::new(), String::new(), 2)
@@ -128,12 +129,12 @@ fn acl_pieces(full: bool) -> (String, String, u8) {
         (
             crate::acl::READABLE_CTES.to_string(),
             format!("AND {}", crate::acl::READABLE_PRED),
-            4,
+            5,
         )
     }
 }
 
-/// Bind the fixed prefix: ws, then key+full for restricted keys.
+/// Bind the fixed prefix: ws, then ptype+id+full for restricted principals.
 fn bind_acl<'a>(
     q: sqlx::query::QueryAs<'a, sqlx::Postgres, HitRow, sqlx::postgres::PgArguments>,
     principal: &Principal,
@@ -143,7 +144,9 @@ fn bind_acl<'a>(
     if full {
         q
     } else {
-        q.bind(principal.key_id).bind(full)
+        q.bind(principal.kind.as_str())
+            .bind(principal.key_id)
+            .bind(full)
     }
 }
 

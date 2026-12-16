@@ -5,6 +5,7 @@ mod auth;
 mod dto;
 mod idempotency;
 mod mcp;
+mod oidc;
 
 use vctx_server::sync;
 
@@ -23,6 +24,8 @@ pub struct AppState {
     pub services: Services,
     pub engine: sync::SyncEngine,
     pub git: vctx_git::GitEngine,
+    /// OIDC (Keycloak) verification for user tokens; None = keys only.
+    pub oidc: Option<Arc<oidc::Oidc>>,
 }
 
 #[tokio::main]
@@ -73,6 +76,10 @@ async fn main() -> anyhow::Result<()> {
         dims = embedder.info().dims,
         "embedder ready"
     );
+    let oidc = oidc::Oidc::from_env().map(Arc::new);
+    if let Some(o) = &oidc {
+        tracing::info!(issuer = %o.issuer_summary(), "OIDC enabled — user tokens accepted");
+    }
     let state = Arc::new(AppState {
         engine: sync::SyncEngine::new(
             Services::new(db.clone(), embedder.clone()),
@@ -83,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
             std::env::var("VCTX_DATA").unwrap_or_else(|_| "data".into()),
         ),
         services: Services::new(db, embedder),
+        oidc,
     });
 
     // Continuous updates: heartbeat that runs whichever sources are due,
@@ -139,6 +147,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/skills", get(api::list_skills).post(api::publish_skill))
         .route("/v1/skills/{name}", get(api::get_skill))
         .route("/v1/context", get(api::folder_context))
+        .route("/v1/me", get(api::me))
+        .route("/v1/members", get(api::list_members).post(api::add_member))
+        .route(
+            "/v1/members/{id}",
+            axum::routing::patch(api::set_member_role).delete(api::remove_member),
+        )
+        .route("/v1/groups", get(api::list_groups))
+        .route(
+            "/v1/workspace",
+            get(api::get_workspace).put(api::update_workspace),
+        )
         .route("/v1/admin/reindex", post(api::reindex))
         // everything under /v1 (except admin/init below) needs a valid key.
         // Layer order note: layers added LATER run FIRST; `idempotent` is

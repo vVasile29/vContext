@@ -111,6 +111,7 @@ impl Env {
             key_id: vctx_core::new_id(),
             actor: "test:owner".into(),
             kind: PrincipalKind::ApiKey,
+            groups: Vec::new(),
         };
         Self {
             services,

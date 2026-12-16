@@ -5,13 +5,14 @@ Versioned, access-controlled Markdown with hybrid retrieval (keyword +
 semantic), change review, and first-class API/CLI interfaces — the
 context-repository pattern rebuilt in Rust.
 
-> POC status: **all milestones (M0–M7) are live and tested end-to-end** —
+> POC status: **all milestones (M0–M11) are live and tested end-to-end** —
 > tree, versions, change review, protection, merge-on-stale-write,
 > hybrid/keyword/regex search, retrieval audit log, per-key ACLs,
-> connectors with background sync, skills & structure files, and two-way
-> git interchange (clone/edit/push ↔ commits per change). See
-> `DESIGN.md` for the architecture spec and `docs/API.md` for the
-> HTTP contract.
+> connectors with background sync, skills & structure files, two-way git
+> interchange (clone/edit/push ↔ commits per change), and **people**: OIDC
+> users, roles, and IdP-mirrored groups with access controls enforced in the
+> core on every request. See `DESIGN.md` for the architecture spec and
+> `docs/API.md` for the HTTP contract.
 
 ## Why
 
@@ -54,7 +55,8 @@ requirement — lives in [`docs/API.md`](docs/API.md).
 | Embedding generations — model swap auto-retires the old generation (no mixed vectors ever); `vctx reindex` rebuilds, ledger keeps provenance | ✅ live-verified: e5-small → bge-small swap + reindex |
 | Retrieval audit log | ✅ |
 | API keys (hashed, one-shot reveal, multi-key) | ✅ |
-| **ACLs** — per-key baseline + subtree grants (`none|read|edit|full`); read-or-hide, ACL-filtered list & search in SQL, review/accept/keys need `full` | ✅ live-verified: scoped agent key sees only its subtree, writes refused outside it |
+| **ACLs** — per-principal baseline + subtree grants (`none|read|edit|full`); read-or-hide, ACL-filtered list & search in SQL, review/accept/keys need `full` | ✅ live-verified: scoped agent key sees only its subtree, writes refused outside it |
+| **Users, groups & roles** — OIDC (Keycloak) login JIT-provisions identities (linked to by-email invites by subject/email), workspace roles `owner\|admin\|member` set the baseline, groups mirrored from the token on every login; grants address `api_key\|user\|group` and widen the same single rule. Leaving an IdP group revokes at next login | ✅ live-verified over HTTP: member read/admin edit/owner full baselines, `member_baseline=none` hides all, group grant widens a subtree then group-resync revokes it, JIT email-link, last-owner guard, forged/`alg:none` tokens rejected — same `Services` seam as keys, no second enforcement path |
 | **Connectors** — `Connector` trait + `fs`, `git` and `web` builtin, `source` registry with per-source schedules + background scheduler; imports run as the source's own ACL principal (`none` + `edit` on target), flow through the change pipeline so protection parks them | ✅ live-verified: mtime-cursor fs import, git history-diff with renames/deletes, scheduler picking up a commit unaided, protected-target parking, HTML→markdown crawl with cursor idempotence and clean-crawl-only deletes |
 | **Skills & structure files** — `/.skills/*.md` with frontmatter (`vctx skills publish/list/get`), `.context.md` folder instruction chain (`vctx context <path>`), exposed to agents via MCP | ✅ |
 | **MCP server** — `rmcp` Streamable HTTP at `/mcp` + stdio bridge (`vctx bridge`); 13 tools: search/read/write/update/propose/changes/accept/reject/ls/whoami/skills/context | ✅ live-verified incl. protected-park and merge-conflict UX over the protocol, and ACL enforcement identical to REST |
@@ -186,36 +188,74 @@ model-readable diff3 markers with nothing written.
 
 ## Access control
 
-Every API key is a principal. Its access is one number everywhere in the
-tree, computed as the **max** of:
+Access is decided in **one place** — the `Services` seam that every request
+(REST, MCP, CLI, connector, git) passes through — so the rules hold on every
+request, every time. There is no transport-local check to forget.
 
-- a workspace **baseline** row (`none | read | edit | full`), and
-- any **grant** on the node or one of its ancestors.
+A principal is an **API key**, a **user**, or a **group**. Its level
+(`none | read | edit | full`) is the **max** of:
 
-Rules that fall out of this design:
+- a workspace **baseline**, and
+- any **grant** on the node or one of its ancestors (for the principal *or
+  any group it belongs to*).
 
-- No ACL rows at all ⇒ `full` — the creating key is the owner, and every
-  pre-ACL deployment keeps working.
+**Baselines differ by kind, on purpose:**
+
+- A key or connector with no baseline row gets `full` — the creating key is
+  the owner, and every pre-ACL deployment keeps working.
+- A **user never gets that default**. Their baseline comes from their
+  workspace **role**: `owner` ⇒ `full`; `admin` ⇒ the workspace's
+  `admin_baseline` (default `edit`); `member` ⇒ `member_baseline`
+  (default `read`). No membership row ⇒ no access at all.
+
+Rules that fall out of this single design:
+
 - Grants **widen** downward; they never narrow an inherited wider access
-  (delegate a folder, and everything below it opens the same or more).
+  (delegate a folder, and everything below it opens the same or more). A
+  group grant widens for every member; leaving the group removes it.
 - Reads below `read` **hide** the target (404, not 403 — no existence leak);
   writes that lack `edit` answer 403 with the level you have.
 - Listing and search apply the filter **inside the SQL** (readable-subtree
-  CTE), so restricted keys cannot surface hidden passages even by ranking.
+  CTE), so restricted principals cannot surface hidden passages even by
+  ranking.
 - Review is governance: accepting/rejecting changes, toggling protection,
-  creating keys, and reindexing need `full`.
+  managing keys/members, changing workspace settings, and reindexing need
+  `full`.
+
+### People: users, roles & groups
+
+Identity comes from **OIDC** — a Keycloak (or any IdP) token. The server
+verifies it locally against the IdP's JWKS (signature, `iss`, expiry,
+optional `aud`); the token proves *who*, a `workspace_user` row decides
+*whether*. Setup for `login.vasile.digital` is documented in
+[`docs/keycloak.md`](docs/keycloak.md).
+
+- An owner **invites by email** (`vctx members add --email …`); the person's
+  first login links the IdP subject to that row — one identity, not a
+  duplicate.
+- **Groups** are IdP-managed and mirrored from the token on every login.
+  Grant access to a group once; membership changes at the IdP take effect
+  the next time a request authenticates — no vContext-side roster to prune.
+- Roles are the coarse switch (`vctx members role <user> admin`); grants are
+  the fine one. The workspace owner key always retains governance.
 
 ```bash
-vctx key list                                  # ids address grants
-vctx key grant <keyId> --level none            # workspace baseline
-vctx key grant <keyId> --path guides --level read
-vctx key grant <keyId> --path guides --level edit
-vctx key access <keyId>                        # everything that key can see
-vctx key revoke <keyId> --path guides
+vctx me                                        # who this token is: role + groups
+vctx members list                              # the roster (owner)
+vctx members add --email dana@corp.test --role member
+vctx members role <user> admin
+vctx groups                                    # mirrored groups + membership
+vctx workspace show                            # role baselines
+vctx workspace set --admin edit --member read
+vctx key grant <keyId> --level none            # a scoped agent key
 ```
 
-Revocation is immediate — the stateless MCP design means no cached session
-outlives a revoke.
+Grants address any principal — keys by default, and users/groups via the
+typed `principalType` (`PUT /v1/acls {principalType:"group", …}`).
+
+Revocation is immediate — removing a member (or a group grant, or the person
+leaving an IdP group) bites at their next authenticated request; the
+stateless design means no cached session outlives it.
 
 ## Connectors & continuous updates
 

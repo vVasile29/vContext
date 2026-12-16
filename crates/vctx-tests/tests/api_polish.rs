@@ -75,6 +75,7 @@ async fn a_restricted_key_pages_only_what_it_may_see() {
         key_id: kid,
         actor: "test:paged".into(),
         kind: vctx_core::PrincipalKind::ApiKey,
+        groups: Vec::new(),
     };
     env.services
         .grant_access(&env.owner, kid, None, vctx_core::Level::None)

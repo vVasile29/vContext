@@ -105,6 +105,7 @@ where
 pub async fn list_children<'e, E>(
     exec: E,
     ws: Id,
+    ptype: &str,
     key: Id,
     full: bool,
     parent: Option<Id>,
@@ -120,14 +121,14 @@ where
     } else {
         format!(
             "{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
-            WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {} ORDER BY n.kind, lower(n.name)",
+            WHERE n.parent_id IS NOT DISTINCT FROM $5 AND {} ORDER BY n.kind, lower(n.name)",
             crate::acl::READABLE_CTES,
             crate::acl::READABLE_PRED
         )
     };
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
     if !full {
-        q = q.bind(key).bind(full);
+        q = q.bind(ptype).bind(key).bind(full);
     }
     let rows = q.bind(parent).fetch_all(exec).await.map_err(e)?;
     Ok(rows.into_iter().map(|r| r.into_node(ws)).collect())
@@ -140,6 +141,7 @@ where
 pub async fn list_children_page<'e, E>(
     exec: E,
     ws: Id,
+    ptype: &str,
     key: Id,
     full: bool,
     parent: Option<Id>,
@@ -150,8 +152,8 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     // Placeholder layout (positions shift once `after` appends):
-    //   full:   $1 ws        $2 parent        [$3..$5 after]  $6/$N limit
-    //   !full:  $1 ws $2 key $3 full $4 parent [$5..$7 after] $8/$N limit
+    //   full:   $1 ws        $2 parent         [$3..$5 after]  $6/$N limit
+    //   !full:  $1 ws $2 ptype $3 key $4 full $5 parent [$6..$8 after] $9/$N limit
     let base = if full {
         format!(
             "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
@@ -160,12 +162,12 @@ where
     } else {
         format!(
             "{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
-             WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {}",
+             WHERE n.parent_id IS NOT DISTINCT FROM $5 AND {}",
             crate::acl::READABLE_CTES,
             crate::acl::READABLE_PRED
         )
     };
-    let key_at = if full { 3 } else { 5 };
+    let key_at = if full { 3 } else { 6 };
     let sql = format!(
         "{base}{} ORDER BY n.kind, lower(n.name), n.id LIMIT ${}",
         after
@@ -179,7 +181,7 @@ where
     );
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
     if !full {
-        q = q.bind(key).bind(full);
+        q = q.bind(ptype).bind(key).bind(full);
     }
     q = q.bind(parent);
     if let Some(c) = after {

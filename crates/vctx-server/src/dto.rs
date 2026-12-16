@@ -84,11 +84,17 @@ pub struct CreateKeyReq {
 }
 
 /// Grant a level (`none|read|edit|full`) on a folder subtree; omitting the
-/// path sets the key's workspace baseline.
+/// path sets the principal's workspace baseline. Target: `keyId` shorthand
+/// for API keys, or `principalType` + `principalId` (`api_key|user|group`).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantReq {
-    pub key_id: Uuid,
+    #[serde(default)]
+    pub key_id: Option<Uuid>,
+    #[serde(default)]
+    pub principal_type: Option<String>,
+    #[serde(default)]
+    pub principal_id: Option<Uuid>,
     #[serde(default)]
     pub path: Option<String>,
     pub level: String,
@@ -97,9 +103,44 @@ pub struct GrantReq {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevokeReq {
-    pub key_id: Uuid,
+    #[serde(default)]
+    pub key_id: Option<Uuid>,
+    #[serde(default)]
+    pub principal_type: Option<String>,
+    #[serde(default)]
+    pub principal_id: Option<Uuid>,
     #[serde(default)]
     pub path: Option<String>,
+}
+
+/// Pre-provision a workspace member: identified by IdP `subject` and/or
+/// `email` (email is how invitations work before the user has ever
+/// logged in). `role` is owner|admin|member.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddMemberReq {
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub display: Option<String>,
+    pub role: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRoleReq {
+    pub role: String,
+}
+
+/// Workspace access defaults: the baselines the admin/member roles start
+/// from (the reference product's "default access" knobs).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSettingsReq {
+    pub admin_baseline: String,
+    pub member_baseline: String,
 }
 
 #[derive(Debug, Deserialize)]

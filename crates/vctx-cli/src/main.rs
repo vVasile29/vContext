@@ -24,9 +24,13 @@ struct Cli {
         global = true
     )]
     server: String,
-    /// API key (vctx_live_...)
+    /// API key (vctx_live_...) or OIDC user token (a JWT)
     #[arg(long, env = "VCTX_KEY", global = true)]
     key: Option<String>,
+    /// Workspace id to act in. Only needed for user tokens when the
+    /// person belongs to more than one workspace.
+    #[arg(long, env = "VCTX_WORKSPACE", global = true)]
+    workspace: Option<String>,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -102,6 +106,20 @@ enum Cmd {
     },
     /// Print the .context.md instruction chain for a path
     Context { path: String },
+    /// Who am I: kind, workspace, role and mirrored groups of the token
+    Me,
+    /// Manage workspace members (people with access)
+    Members {
+        #[command(subcommand)]
+        cmd: MembersCmd,
+    },
+    /// List workspace groups mirrored from the identity provider
+    Groups,
+    /// Workspace access defaults (role baselines)
+    Workspace {
+        #[command(subcommand)]
+        cmd: WorkspaceCmd,
+    },
     /// Git interchange: a cloneable repo mirroring this workspace
     Git {
         #[command(subcommand)]
@@ -167,6 +185,53 @@ enum KeyCmd {
 }
 
 #[derive(Subcommand)]
+enum MembersCmd {
+    /// Show the roster (owners first)
+    List,
+    /// Add a person, or update the role of one already present. Identify
+    /// by --email (invitation before first login works) and/or --subject.
+    Add {
+        #[arg(long)]
+        email: Option<String>,
+        /// IdP subject claim (Keycloak user id)
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        display: Option<String>,
+        /// owner | admin | member
+        #[arg(long)]
+        role: String,
+    },
+    /// Change a role. USER is a user id (or prefix) or email address.
+    Role {
+        #[arg(value_name = "USER")]
+        user_ref: String,
+        /// owner | admin | member
+        role: String,
+    },
+    /// Remove a person; their direct grants are removed too
+    Rm {
+        #[arg(value_name = "USER")]
+        user_ref: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCmd {
+    /// Show the role baselines
+    Show,
+    /// Set what the admin/member roles get with no explicit grants
+    Set {
+        /// none | read | edit | full
+        #[arg(long)]
+        admin: String,
+        /// none | read | edit | full
+        #[arg(long)]
+        member: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum SourceCmd {
     /// Register a source; --config is connector JSON, e.g. '{"root":"/docs"}'
     Add {
@@ -218,10 +283,11 @@ struct Api {
     http: Client,
     base: String,
     key: Option<String>,
+    workspace: Option<String>,
 }
 
 impl Api {
-    fn new(base: &str, key: Option<String>) -> Self {
+    fn new(base: &str, key: Option<String>, workspace: Option<String>) -> Self {
         Self {
             http: Client::builder()
                 .timeout(Duration::from_secs(30))
@@ -229,6 +295,7 @@ impl Api {
                 .unwrap(),
             base: base.trim_end_matches('/').to_string(),
             key,
+            workspace,
         }
     }
 
@@ -236,6 +303,9 @@ impl Api {
         let mut r = self.http.request(method, format!("{}{}", self.base, path));
         if let Some(k) = &self.key {
             r = r.bearer_auth(k);
+        }
+        if let Some(w) = &self.workspace {
+            r = r.header("x-workspace", w);
         }
         Ok(r)
     }
@@ -332,6 +402,41 @@ impl Api {
         }
     }
 
+    /// Resolve a member target: full uuid, uuid prefix, or email address.
+    async fn resolve_user(&self, target: &str) -> Result<Uuid> {
+        if let Ok(u) = Uuid::parse_str(target) {
+            return Ok(u);
+        }
+        let v = self.call(reqwest::Method::GET, "/v1/members", None).await?;
+        let members = v["members"].as_array().cloned().unwrap_or_default();
+        let id_of = |m: &Value| m["userId"].as_str().map(str::to_string);
+        let hits: Vec<String> = if target.contains('@') {
+            members
+                .iter()
+                .filter(|m| {
+                    m["email"]
+                        .as_str()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(target))
+                })
+                .filter_map(id_of)
+                .collect()
+        } else {
+            members
+                .iter()
+                .filter_map(id_of)
+                .filter(|id| id.starts_with(target))
+                .collect()
+        };
+        match hits.len() {
+            0 => Err(anyhow!("no member matches `{target}`")),
+            1 => Ok(Uuid::parse_str(&hits[0])?),
+            n => Err(anyhow!(
+                "`{target}` is ambiguous between {n} members — {}",
+                hits.iter().map(|h| short(h)).collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
     /// Resolve a source by exact name, full id, or short id prefix.
     async fn resolve_source(&self, target: &str) -> Result<Uuid> {
         if let Ok(u) = Uuid::parse_str(target) {
@@ -398,7 +503,7 @@ fn print_tree(v: &Value) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let api = Api::new(&cli.server, cli.key.clone());
+    let api = Api::new(&cli.server, cli.key.clone(), cli.workspace.clone());
 
     match cli.cmd {
         Cmd::Init {
@@ -934,6 +1039,134 @@ async fn main() -> Result<()> {
                 println!("{ctx}");
             }
         }
+        Cmd::Me => {
+            let v = api.call(reqwest::Method::GET, "/v1/me", None).await?;
+            let groups = v["groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|g| g.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "{} `{}` in workspace {}",
+                v["kind"].as_str().unwrap_or("?"),
+                v["actor"].as_str().unwrap_or("?"),
+                v["workspaceId"].as_str().unwrap_or("?")
+            );
+            println!(
+                "role: {}   groups: {}",
+                v["role"].as_str().unwrap_or("(api key)"),
+                if groups.is_empty() { "—" } else { &groups }
+            );
+        }
+        Cmd::Members { cmd } => match cmd {
+            MembersCmd::List => {
+                let v = api.call(reqwest::Method::GET, "/v1/members", None).await?;
+                for m in v["members"].as_array().cloned().unwrap_or_default() {
+                    let who = m["display"]
+                        .as_str()
+                        .or(m["email"].as_str())
+                        .or(m["subject"].as_str())
+                        .unwrap_or("?");
+                    let subject = if m["subject"].is_null() {
+                        " [invited]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "{}  {:8} {}{}",
+                        short(m["userId"].as_str().unwrap_or("?")),
+                        m["role"].as_str().unwrap_or("?"),
+                        who,
+                        subject
+                    );
+                }
+            }
+            MembersCmd::Add {
+                email,
+                subject,
+                display,
+                role,
+            } => {
+                if email.is_none() && subject.is_none() {
+                    return Err(anyhow!("need --email and/or --subject"));
+                }
+                let body = json!({
+                    "email": email, "subject": subject,
+                    "display": display, "role": role,
+                });
+                let who = email.or(subject).unwrap_or_default();
+                let v = api
+                    .call(reqwest::Method::POST, "/v1/members", Some(body))
+                    .await?;
+                println!(
+                    "member {who} is {} (id {})",
+                    v["role"].as_str().unwrap_or("?"),
+                    v["userId"].as_str().unwrap_or("?")
+                );
+            }
+            MembersCmd::Role { user_ref, role } => {
+                let user_id = api.resolve_user(&user_ref).await?;
+                api.call(
+                    reqwest::Method::PATCH,
+                    &format!("/v1/members/{user_id}"),
+                    Some(json!({ "role": role })),
+                )
+                .await?;
+                println!("{} is now {}", short(&user_id.to_string()), role);
+            }
+            MembersCmd::Rm { user_ref } => {
+                let user_id = api.resolve_user(&user_ref).await?;
+                api.call(
+                    reqwest::Method::DELETE,
+                    &format!("/v1/members/{user_id}"),
+                    None,
+                )
+                .await?;
+                println!("removed {}", short(&user_id.to_string()));
+            }
+        },
+        Cmd::Groups => {
+            let v = api.call(reqwest::Method::GET, "/v1/groups", None).await?;
+            let groups = v["groups"].as_array().cloned().unwrap_or_default();
+            if groups.is_empty() {
+                println!("(no groups yet — they appear when members log in)");
+            }
+            for g in groups {
+                let n = g["members"].as_array().map(|a| a.len()).unwrap_or(0);
+                println!(
+                    "{}  {:24} {} member{}",
+                    short(g["id"].as_str().unwrap_or("?")),
+                    g["name"].as_str().unwrap_or("?"),
+                    n,
+                    if n == 1 { "" } else { "s" }
+                );
+            }
+        }
+        Cmd::Workspace { cmd } => match cmd {
+            WorkspaceCmd::Show => {
+                let v = api
+                    .call(reqwest::Method::GET, "/v1/workspace", None)
+                    .await?;
+                println!(
+                    "workspace {}  admin baseline: {}   member baseline: {}",
+                    v["id"].as_str().unwrap_or("?"),
+                    v["adminBaseline"].as_str().unwrap_or("?"),
+                    v["memberBaseline"].as_str().unwrap_or("?")
+                );
+            }
+            WorkspaceCmd::Set { admin, member } => {
+                api.call(
+                    reqwest::Method::PUT,
+                    "/v1/workspace",
+                    Some(json!({ "adminBaseline": admin, "memberBaseline": member })),
+                )
+                .await?;
+                println!("admin baseline: {admin}   member baseline: {member}");
+            }
+        },
         Cmd::Reindex => {
             let v = api
                 .call(reqwest::Method::POST, "/v1/admin/reindex", None)
