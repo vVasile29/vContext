@@ -122,8 +122,15 @@ impl Oidc {
         let key = self.decoding_key(header.kid.as_deref()).await?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[&self.issuer]);
-        if let Some(aud) = &self.client_id {
-            validation.set_audience(std::slice::from_ref(aud));
+        match &self.client_id {
+            Some(aud) => validation.set_audience(std::slice::from_ref(aud)),
+            // No client id configured: skip the audience check entirely.
+            // jsonwebtoken defaults `validate_aud = true` with an EMPTY
+            // audience set, which would reject every token that carries an
+            // `aud` claim (e.g. Keycloak's default `aud=account`) with
+            // `InvalidAudience`. Identity is still bound to this IdP by the
+            // issuer + RS256 signature; `azp` records the client.
+            None => validation.validate_aud = false,
         }
         let data = decode::<Claims>(token, &key, &validation)
             .map_err(|e| format!("token rejected: {e}"))?;
@@ -305,6 +312,42 @@ u6ENojjF/jD2PLFQacuiCjoR0w==
             vec!["/eng", "offline_access", "staff"],
             "merged + deduped + sorted"
         );
+    }
+
+    #[tokio::test]
+    async fn no_client_id_skips_audience_check() {
+        // Keycloak's default `aud` is "account", not the client id. With no
+        // VCTX_OIDC_CLIENT_ID configured the audience must not be enforced —
+        // otherwise every token is rejected (InvalidAudience). The token here
+        // carries aud="account"; it must still validate by issuer + signature.
+        let mut o = oidc();
+        o.client_id = None;
+        let mut claims = serde_json::json!({
+            "sub": "keycloak-user-77",
+            "email": "dana@vasile.example",
+            "preferred_username": "dana",
+            "iss": "https://login.vasile.digital/realms/vcontext",
+            "aud": "account",
+            "exp": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+                + 300,
+            "groups": ["eng"],
+        });
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("test-key-1".into());
+        let kp = jsonwebtoken::EncodingKey::from_rsa_pem(TEST_PEM.as_bytes()).unwrap();
+        let tok = encode(&header, &claims, &kp).unwrap();
+
+        let id = o.authenticate(&tok).await.unwrap();
+        assert_eq!(id.subject, "keycloak-user-77");
+        assert_eq!(id.groups, vec!["eng"]);
+
+        // …but a wrong issuer is STILL rejected with the audience check off.
+        claims["iss"] = serde_json::json!("https://evil.test/realms/x");
+        let bad = encode(&header, &claims, &kp).unwrap();
+        assert!(o.authenticate(&bad).await.is_err());
     }
 
     #[tokio::test]

@@ -66,10 +66,19 @@ Validation is RS256 against the JWKS (cached; refetched on an unknown `kid`,
 so key rotation is automatic), plus `iss` and expiry. jsonwebtoken allows a
 60-second clock-skew leeway, so keep NTP on.
 
+> **Audience gotcha (Keycloak).** A Keycloak access token's `aud` claim
+> defaults to `"account"`, **not** your client id — the client id shows up as
+> `azp`. So **leave `VCTX_OIDC_CLIENT_ID` unset** for a normal Keycloak realm:
+> identity is still bound to your IdP by `iss` + the RS256 signature, and the
+> audience check is skipped. Only set `VCTX_OIDC_CLIENT_ID` if you have added
+> an **audience mapper** that puts that value into `aud` (Client scopes →
+> `audience` → add a mapped claim for the client), otherwise every token is
+> rejected with `InvalidAudience`.
+
 ```bash
 export VCTX_DB_URL=postgres://vctx:vctx@localhost:5433/vcontext
 export VCTX_OIDC_ISSUER=https://login.vasile.digital/realms/vcontext
-export VCTX_OIDC_CLIENT_ID=vcontext
+# Leave VCTX_OIDC_CLIENT_ID unset unless you mapped `aud` (see note above).
 # VCTX_OIDC_JWKS_URL defaults to the realm certs endpoint
 vctx-server
 # log line: "OIDC enabled — user tokens accepted  issuer=…"
@@ -121,3 +130,35 @@ vctx workspace set --admin edit --member read
 - A revoked user loses access when their token expires or the IdP stops
   issuing it; removing their membership (or their IdP group) bites at their
   **next** authenticated request. Nothing is cached across requests.
+
+## This deployment (login.vasile.digital)
+
+Provisioned in realm **`vcontext`** (created via the admin API):
+
+- **client** `vcontext` — confidential, **direct access grants** on. Secret
+  is held out-of-band (rotate/reveal in the console → Credentials).
+- **client mapper** `groups` (`oidc-group-membership-mapper`, `full.path`
+  **off**, access-token claim) → tokens carry `"groups": ["eng", …]`.
+- **groups** `eng`, `staff`.
+- **test user** `dana@vasile.example` (password is throwaway — reset or
+  delete it in the console).
+
+Server env for this realm:
+
+```bash
+export VCTX_OIDC_ISSUER=https://login.vasile.digital/realms/vcontext
+# VCTX_OIDC_CLIENT_ID intentionally unset — Keycloak's `aud` is "account".
+```
+
+Notes learned the hard way here:
+
+- **Audience:** Keycloak sets `aud=account` / `azp=vcontext`, so the audience
+  check is left off (see the gotcha above) — `iss` + signature still pin it to
+  this realm.
+- **Realm roles appear as groups:** vContext merges the `groups` claim **and**
+  `realm_access.roles`, so a token's group list also shows `default-roles-
+  vcontext`, `offline_access`, `uma_authorization`. That's harmless: groups
+  only ever **widen** access through explicit grants, and you grant the
+  meaningful groups (`eng`, `staff`), never the IdP-internal ones.
+- Emails in this deployment use the **`@vasile.example`** domain, so invite
+  with `vctx members add --email someone@vasile.example --role member`.
