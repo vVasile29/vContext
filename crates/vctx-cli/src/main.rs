@@ -290,7 +290,7 @@ impl Api {
             return Ok(u);
         }
         let v = self.call(reqwest::Method::GET, "/v1/changes", None).await?;
-        let hits: Vec<String> = v
+        let hits: Vec<String> = v["changes"]
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -588,7 +588,7 @@ async fn main() -> Result<()> {
                 let v = api
                     .call(reqwest::Method::GET, &format!("/v1/changes{q}"), None)
                     .await?;
-                for c in v.as_array().cloned().unwrap_or_default() {
+                for c in v["changes"].as_array().cloned().unwrap_or_default() {
                     println!(
                         "{}  {:17} {:8}  {}",
                         short(c["id"].as_str().unwrap_or("")),

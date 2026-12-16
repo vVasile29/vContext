@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
-use vctx_core::{ChangeStatus, InitRequest, SearchHit, SearchMode};
+use vctx_core::{ChangeStatus, InitRequest, SearchMode};
 use vctx_db::services::{EditInput, Services, WriteOutcome};
 
 use crate::auth::Authed;
@@ -33,6 +33,16 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
             message: msg.to_string(),
+            details: None,
+        }
+    }
+
+    /// General constructor for sibling modules (idempotency middleware).
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
             details: None,
         }
     }
@@ -120,6 +130,26 @@ pub async fn init(
 pub struct TreeQuery {
     #[serde(default)]
     pub path: Option<String>,
+    /// Opaque keyset cursor from the previous page's `nextCursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// Decode an opaque cursor; anything broken is the client's 400, never ours.
+fn bad_cursor() -> ApiError {
+    ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid",
+        message: "invalid cursor".into(),
+        details: None,
+    }
+}
+
+/// Page size clamped to a server-side bound; defaults favor agents.
+fn page_limit(limit: Option<i64>, default: i64, max: i64) -> i64 {
+    limit.unwrap_or(default).clamp(1, max)
 }
 
 pub async fn tree(
@@ -135,12 +165,25 @@ pub async fn tree(
         Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?),
         None => None,
     };
-    let children = services(&state)
-        .list_children(&principal, parent.as_ref().map(|n| n.id))
+    let after = q
+        .cursor
+        .as_deref()
+        .map(vctx_core::page::decode_cursor::<vctx_core::page::NodeCursor>)
+        .transpose()
+        .map_err(|_| bad_cursor())?;
+    let page = services(&state)
+        .list_children_page(
+            &principal,
+            parent.as_ref().map(|n| n.id),
+            after,
+            page_limit(q.limit, 100, 500),
+        )
         .await?;
     Ok(Json(json!({
         "path": parent.map(|n| n.path).unwrap_or_default(),
-        "children": children,
+        "children": page.items,
+        "nextCursor": page.next_cursor,
+        "hasMore": page.has_more,
     })))
 }
 
@@ -281,6 +324,10 @@ pub async fn history(
 pub struct ListChangesQuery {
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
 }
 
 pub async fn propose_change(
@@ -321,7 +368,7 @@ pub async fn list_changes(
     State(state): State<Arc<AppState>>,
     principal: Authed,
     Query(q): Query<ListChangesQuery>,
-) -> ApiResult<Vec<vctx_core::Change>> {
+) -> ApiResult<serde_json::Value> {
     let status = match q.status.as_deref() {
         Some(s) => Some(ChangeStatus::parse(s).ok_or(ApiError {
             status: StatusCode::BAD_REQUEST,
@@ -331,9 +378,20 @@ pub async fn list_changes(
         })?),
         None => None,
     };
-    Ok(Json(
-        services(&state).list_changes(&principal, status).await?,
-    ))
+    let after = q
+        .cursor
+        .as_deref()
+        .map(vctx_core::page::decode_cursor::<vctx_core::page::ChangeCursor>)
+        .transpose()
+        .map_err(|_| bad_cursor())?;
+    let page = services(&state)
+        .list_changes_page(&principal, status, after, page_limit(q.limit, 100, 500))
+        .await?;
+    Ok(Json(json!({
+        "changes": page.items,
+        "nextCursor": page.next_cursor,
+        "hasMore": page.has_more,
+    })))
 }
 
 pub async fn get_change(
@@ -371,8 +429,9 @@ pub async fn reject_change(
 #[serde(rename_all = "camelCase")]
 pub struct SearchResp {
     mode: String,
+    target: String,
     query: String,
-    results: Vec<SearchHit>,
+    results: Vec<serde_json::Value>,
 }
 
 pub async fn search(
@@ -381,17 +440,33 @@ pub async fn search(
     Json(req): Json<SearchReq>,
 ) -> ApiResult<SearchResp> {
     let mode = parse_mode(req.mode.as_deref())?;
-    let results = services(&state)
-        .search(
-            &principal,
-            mode,
-            &req.query,
-            req.scope.as_deref(),
-            req.limit.unwrap_or(10).min(50),
-        )
-        .await?;
+    let target = req.target.as_deref().unwrap_or("passages");
+    let limit = req.limit.unwrap_or(10).min(50);
+    let results = match target {
+        "passages" => services(&state)
+            .search(&principal, mode, &req.query, req.scope.as_deref(), limit)
+            .await?
+            .into_iter()
+            .map(|h| serde_json::to_value(h).unwrap_or(serde_json::Value::Null))
+            .collect(),
+        "files" => services(&state)
+            .search_files(&principal, mode, &req.query, req.scope.as_deref(), limit)
+            .await?
+            .into_iter()
+            .map(|h| serde_json::to_value(h).unwrap_or(serde_json::Value::Null))
+            .collect(),
+        other => {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid",
+                message: "target must be passages|files".into(),
+                details: Some(json!({ "target": other })),
+            })
+        }
+    };
     Ok(Json(SearchResp {
         mode: req.mode.unwrap_or_else(|| "hybrid".into()),
+        target: target.to_string(),
         query: req.query,
         results,
     }))

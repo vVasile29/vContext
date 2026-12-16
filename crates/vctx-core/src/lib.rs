@@ -11,6 +11,7 @@ pub mod error;
 pub mod ids;
 pub mod merge;
 pub mod model;
+pub mod page;
 pub mod skill;
 
 pub use error::Error;

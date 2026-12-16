@@ -66,6 +66,10 @@ pub struct SearchReq {
     pub scope: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// "passages" (default) | "files" — files returns distinct files with
+    /// full live content, ranked by best passage.
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

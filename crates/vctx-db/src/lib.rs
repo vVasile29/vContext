@@ -16,6 +16,7 @@ pub mod acl;
 pub mod changes;
 pub mod err;
 pub mod git;
+pub mod idempotency;
 pub mod index;
 pub mod keys;
 pub mod nodes;

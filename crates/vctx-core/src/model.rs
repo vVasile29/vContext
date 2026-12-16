@@ -89,6 +89,16 @@ pub enum NodeKind {
     Folder,
 }
 
+impl NodeKind {
+    /// The wire/storage spelling, mirroring the serde rename.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            NodeKind::File => "file",
+            NodeKind::Folder => "folder",
+        }
+    }
+}
+
 /// A file or folder in the context repository tree.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,8 +227,19 @@ pub struct SearchHit {
     pub score: f64,
 }
 
-/// One chunk produced by the markdown-aware chunker.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A distinct file matched by a `files`-target search, carrying its full
+/// live content — the passage hits' "give me the documents" counterpart.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileHit {
+    pub file_id: Id,
+    pub path: String,
+    pub content: String,
+    /// Best passage score inside this file.
+    pub score: f64,
+}
+
+/// One chunk produced by the markdown-aware chunker.#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
     pub text: String,
     pub heading_trail: String,

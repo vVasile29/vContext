@@ -21,16 +21,39 @@ are **forbidden** (403).
 | 404 | `not_found` | absent **or hidden from you** |
 | 409 | `conflict` | path collision, protected target, wrong change state |
 | 409 | `merge_conflict` | stale write collides; `details.merged` carries diff3 markers, nothing was written |
-| 400 | `invalid` | malformed request |
+| 409 | `request_in_progress` | an `Idempotency-Key` is still being executed by the original request |
+| 409 | `idempotency_mismatch` | the same `Idempotency-Key` was reused with a different request |
+| 400 | `invalid` | malformed request, unknown search target, bad cursor |
 | 502 | `sync_failed` | connector transport failure during a manual sync |
 | 500 | `storage` / `backend_failure` | server-side failure |
+
+**Pagination.** List endpoints (`GET /v1/tree`, `GET /v1/changes`) are
+keyset-paginated, never offset: send `limit` (tree default 100/max 500,
+changes default 100/max 500) and follow `nextCursor` until `hasMore` is
+false. A short page does **not** mean the end — but because ACL filtering
+happens in the database, pages are dense: you always receive up to `limit`
+items *you can see*, never a page that only looks empty. Cursors are opaque;
+treating them as anything else yields 400 `invalid`.
+
+```json
+{ "children": [ … ], "nextCursor": "eyJraW5kIjoi…", "hasMore": true }
+```
+
+**Idempotent retries.** Any POST may carry `Idempotency-Key: <8–200 chars>`.
+The first request executes and its response is stored for 24h; a retry with
+the same key *and identical method+path+body* replays that stored response
+verbatim plus `Idempotency-Replayed: true` — nothing executes twice. Same
+key with a different body is 409 `idempotency_mismatch`; a key whose request
+is still running answers 409 `request_in_progress` so concurrent retries
+back off; 5xx responses are not recorded, so genuine retries re-execute.
 
 Core objects: **Node** (`id, workspaceId, kind: file|folder, name, parentId,
 protected, path, version, createdAt, updatedAt, lastChangeId`), **Change**
 (`id, status: awaitingReviewer|applied|rejected|conflicted, author, note,
 reason?, createdAt`), **Edit** (`id, changeId, nodeId?, targetPath, kind:
 create|replace|delete, baseVersion?, proposedBody?`), **SearchHit**
-(`fileId, path, headingTrail, text, score`).
+(`fileId, path, headingTrail, text, score`), **FileHit**
+(`fileId, path, content, score` — full live text, `target: "files"` only).
 
 ## Health & bootstrap
 
@@ -43,7 +66,7 @@ create|replace|delete, baseVersion?, proposedBody?`), **SearchHit**
 
 | | |
 |---|---|
-| `GET /v1/tree?path=` | children of folder (empty = root), ACL-filtered |
+| `GET /v1/tree?path=&cursor=&limit=` | children of folder (empty = root), ACL-filtered, paginated (`nextCursor`/`hasMore`) |
 | `GET /v1/resolve?path=` | path → Node |
 | `GET /v1/nodes/{id}` | Node by stable id |
 | `POST /v1/folders` | `{path}` → Node (parents created as needed; needs `edit`) |
@@ -59,7 +82,7 @@ create|replace|delete, baseVersion?, proposedBody?`), **SearchHit**
 | | |
 |---|---|
 | `POST /v1/changes` | `{note, edits: [{kind, targetPath, nodeId?, baseVersion?, body?}]}` → **202** Change (`awaitingReviewer`). Needs `edit` on every target. |
-| `GET /v1/changes?status=` | recent changes (`status`: `awaitingReviewer`… ) |
+| `GET /v1/changes?status=&cursor=&limit=` | `{changes, nextCursor, hasMore}`, newest first, paginated |
 | `GET /v1/changes/{id}` | `{change, edits}` |
 | `POST /v1/changes/{id}/accept` | applies all edits atomically; needs `full` on every target; conflicts flip the change to `conflicted` |
 | `POST /v1/changes/{id}/reject` | `{reason}` (recorded); needs `full` |
@@ -67,9 +90,13 @@ create|replace|delete, baseVersion?, proposedBody?`), **SearchHit**
 ## Search
 
 `POST /v1/search` — `{mode?: "hybrid"(default)|"keyword"|"vector"|"regex",
-query, scope?: folder-path prefix, limit? (≤50)}` →
-`{mode, query, results: [SearchHit]}`. ACL-filtered inside the SQL; every
-query lands in the retrieval log.
+query, scope?: folder-path prefix, limit? (≤50), target?:
+"passages"(default)|"files"}` →
+`{mode, target, query, results: [SearchHit | FileHit]}`.
+`target: "files"` returns **distinct files** ranked by their best passage,
+each carrying its full live `content` — the "give me the documents" shape
+agents prefer over stitching passages together. ACL-filtered inside the SQL;
+every query lands in the retrieval log.
 
 ## Keys & ACLs
 

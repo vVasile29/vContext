@@ -391,7 +391,7 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M9): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅** — REST + CLI + MCP
+**Done (POC + M10): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅ M10 ✅** — REST + CLI + MCP
 server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`,
 `web`) with scheduler + skills + structure files + docs/CI. Live-verified
 matrix in README. Post-POC backlog (spec'd, not built):
@@ -449,6 +449,17 @@ and a `docker compose` smoke run.
     *(done — integration-tested against a live local axum server: import,
     cursor idempotence, update, clean-crawl delete, failure-suppressed
     delete; 48 tests total)*
+11. **M10 agent-grade API polish** — closing the contract gap surfaced by
+    a page-by-page read of the reference product's API docs: keyset pagination over the
+    tree and the change ledger (opaque base64 cursors; ACL filtering lives
+    in the SQL so pages are dense for every reader), `Idempotency-Key` on
+    all POSTs (middleware inside the auth layer; stored-response replay,
+    fingerprint mismatch and in-flight refusals, 5xx releases the key,
+    24h expiry), and `target: "files"` search — distinct files ranked by
+    best passage with full live content.
+    *(done — 56 tests: cursor codec unit tests, integration suite for
+    dense-ACL paging, ledger walk, idempotency store, files-target; live
+    curl matrix replayed end to end)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*

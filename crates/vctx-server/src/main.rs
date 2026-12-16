@@ -3,6 +3,7 @@
 mod api;
 mod auth;
 mod dto;
+mod idempotency;
 mod mcp;
 
 use vctx_server::sync;
@@ -139,7 +140,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/skills/{name}", get(api::get_skill))
         .route("/v1/context", get(api::folder_context))
         .route("/v1/admin/reindex", post(api::reindex))
-        // everything under /v1 (except admin/init below) needs a valid key
+        // everything under /v1 (except admin/init below) needs a valid key.
+        // Layer order note: layers added LATER run FIRST; `idempotent` is
+        // added before auth so it runs INSIDE it and can see the resolved
+        // Principal in request extensions.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            idempotency::idempotent,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_api_key,

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use sqlx::Row;
 use vctx_core::merge::{three_way, with_path};
 use vctx_core::{
-    Change, ChangeStatus, Edit, EditKind, Error, Id, InitRequest, InitResponse, Level, Node,
-    NodeKind, Principal, PrincipalKind, SearchHit, SearchMode,
+    Change, ChangeStatus, Edit, EditKind, Error, FileHit, Id, InitRequest, InitResponse, Level,
+    Node, NodeKind, Principal, PrincipalKind, SearchHit, SearchMode,
 };
 
 use crate::acl;
@@ -449,6 +449,42 @@ impl Services {
         nodes::list_children(self.db.pool(), p.workspace_id, p.key_id, full, parent).await
     }
 
+    /// One page of a folder listing. `limit` is the caller's page size;
+    /// `after` is the keyset position from the previous page's cursor.
+    pub async fn list_children_page(
+        &self,
+        p: &Principal,
+        parent: Option<Id>,
+        after: Option<vctx_core::page::NodeCursor>,
+        limit: i64,
+    ) -> vctx_core::Result<vctx_core::page::Page<Node>> {
+        if let Some(pid) = parent {
+            self.require(p, pid, Level::Read, "folder").await?;
+        }
+        let full = self.baseline(p).await? == Level::Full;
+        let rows = nodes::list_children_page(
+            self.db.pool(),
+            p.workspace_id,
+            p.key_id,
+            full,
+            parent,
+            after.as_ref(),
+            limit + 1,
+        )
+        .await?;
+        Ok(vctx_core::page::page_from_probe(
+            rows,
+            limit as usize,
+            |n| {
+                vctx_core::page::encode_cursor(&vctx_core::page::NodeCursor {
+                    kind: n.kind.as_str().to_string(),
+                    name: n.name.to_lowercase(),
+                    id: n.id,
+                })
+            },
+        ))
+    }
+
     pub async fn get_content(
         &self,
         p: &Principal,
@@ -696,6 +732,35 @@ impl Services {
     ) -> vctx_core::Result<Vec<Change>> {
         self.require_review_visible(p).await?;
         changes::list(self.db.pool(), p.workspace_id, status).await
+    }
+
+    /// One page of the change ledger, newest first.
+    pub async fn list_changes_page(
+        &self,
+        p: &Principal,
+        status: Option<ChangeStatus>,
+        after: Option<vctx_core::page::ChangeCursor>,
+        limit: i64,
+    ) -> vctx_core::Result<vctx_core::page::Page<Change>> {
+        self.require_review_visible(p).await?;
+        let rows = changes::list_page(
+            self.db.pool(),
+            p.workspace_id,
+            status,
+            after.as_ref(),
+            limit + 1,
+        )
+        .await?;
+        Ok(vctx_core::page::page_from_probe(
+            rows,
+            limit as usize,
+            |c| {
+                vctx_core::page::encode_cursor(&vctx_core::page::ChangeCursor {
+                    ts: c.created_at,
+                    id: c.id,
+                })
+            },
+        ))
     }
 
     pub async fn get_change(
@@ -1031,6 +1096,46 @@ impl Services {
             limit,
         };
         search::search(&self.db, p, &req, self.embedder()).await
+    }
+
+    /// `files`-target search: distinct files ranked by their best passage,
+    /// each with full live content. Fetches a deeper passage page first so
+    /// `limit` distinct files can win despite same-file repeats.
+    pub async fn search_files(
+        &self,
+        p: &Principal,
+        mode: SearchMode,
+        query: &str,
+        scope: Option<&str>,
+        limit: usize,
+    ) -> vctx_core::Result<Vec<FileHit>> {
+        let hits = self
+            .search(p, mode, query, scope, (limit * 5).clamp(50, 200))
+            .await?;
+        let mut order: Vec<Id> = Vec::new();
+        let mut best: std::collections::HashMap<Id, f64> = std::collections::HashMap::new();
+        for h in hits {
+            let e = best.entry(h.file_id).or_insert(h.score);
+            if h.score > *e {
+                *e = h.score;
+            }
+            if !order.contains(&h.file_id) {
+                order.push(h.file_id);
+            }
+        }
+        let mut out = Vec::new();
+        for id in order.into_iter().take(limit) {
+            // get_content re-checks visibility; a file cannot become
+            // invisible mid-request (same snapshot), so no filter needed.
+            let (node, content) = self.get_content(p, id).await?;
+            out.push(FileHit {
+                file_id: id,
+                path: node.path,
+                content,
+                score: best[&id],
+            });
+        }
+        Ok(out)
     }
 
     pub async fn reindex(&self, p: &Principal) -> vctx_core::Result<u64> {

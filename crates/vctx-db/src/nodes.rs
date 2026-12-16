@@ -133,6 +133,62 @@ where
     Ok(rows.into_iter().map(|r| r.into_node(ws)).collect())
 }
 
+/// Keyset-paginated children. Sort is `(kind, lower(name), id)`; `after`
+/// resumes strictly past that position. Fetch `limit + 1` rows and hand
+/// them to [`vctx_core::page::page_from_probe`] to learn `has_more`.
+#[allow(clippy::too_many_arguments)]
+pub async fn list_children_page<'e, E>(
+    exec: E,
+    ws: Id,
+    key: Id,
+    full: bool,
+    parent: Option<Id>,
+    after: Option<&vctx_core::page::NodeCursor>,
+    limit: i64,
+) -> vctx_core::Result<Vec<Node>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    // Placeholder layout (positions shift once `after` appends):
+    //   full:   $1 ws        $2 parent        [$3..$5 after]  $6/$N limit
+    //   !full:  $1 ws $2 key $3 full $4 parent [$5..$7 after] $8/$N limit
+    let base = if full {
+        format!(
+            "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+             WHERE n.parent_id IS NOT DISTINCT FROM $2"
+        )
+    } else {
+        format!(
+            "{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+             WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {}",
+            crate::acl::READABLE_CTES,
+            crate::acl::READABLE_PRED
+        )
+    };
+    let key_at = if full { 3 } else { 5 };
+    let sql = format!(
+        "{base}{} ORDER BY n.kind, lower(n.name), n.id LIMIT ${}",
+        after
+            .map(|_| format!(
+                " AND (n.kind, lower(n.name), n.id) > (${key_at}, ${}, ${})",
+                key_at + 1,
+                key_at + 2
+            ))
+            .unwrap_or_default(),
+        key_at + if after.is_some() { 3 } else { 0 },
+    );
+    let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
+    if !full {
+        q = q.bind(key).bind(full);
+    }
+    q = q.bind(parent);
+    if let Some(c) = after {
+        q = q.bind(c.kind.clone()).bind(c.name.clone()).bind(c.id);
+    }
+    let rows = q.bind(limit).fetch_all(exec).await.map_err(e)?;
+    Ok(rows.into_iter().map(|r| r.into_node(ws)).collect())
+}
+
 /// True if the node itself, or any live ancestor, is protected.
 pub async fn is_protected<'e, E>(exec: E, id: Id) -> vctx_core::Result<bool>
 where

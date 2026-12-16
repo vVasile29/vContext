@@ -251,3 +251,40 @@ where
     };
     Ok(rows.into_iter().map(ChangeRow::into_change).collect())
 }
+
+/// Keyset-paginated changes, newest first: `after` resumes strictly past
+/// `(ts, id)` in `(created_at DESC, id DESC)` order.
+pub async fn list_page<'e, E>(
+    exec: E,
+    ws: Id,
+    status: Option<ChangeStatus>,
+    after: Option<&vctx_core::page::ChangeCursor>,
+    limit: i64,
+) -> vctx_core::Result<Vec<Change>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut sql = String::from(
+        "SELECT id, workspace_id, author, note, status, created_at, decided_at, reason \
+         FROM \"change\" WHERE workspace_id = $1",
+    );
+    if status.is_some() {
+        sql.push_str(" AND status = $2");
+    }
+    let mut next = if status.is_some() { 3 } else { 2 };
+    if after.is_some() {
+        sql.push_str(&format!(" AND (created_at, id) < (${next}, ${})", next + 1));
+        next += 2;
+    }
+    sql.push_str(&format!(" ORDER BY created_at DESC, id DESC LIMIT ${next}"));
+
+    let mut q = sqlx::query_as::<_, ChangeRow>(&sql).bind(ws);
+    if let Some(s) = status {
+        q = q.bind(s.as_str());
+    }
+    if let Some(c) = after {
+        q = q.bind(c.ts).bind(c.id);
+    }
+    let rows = q.bind(limit).fetch_all(exec).await.map_err(e)?;
+    Ok(rows.into_iter().map(ChangeRow::into_change).collect())
+}
