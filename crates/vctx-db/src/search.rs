@@ -18,7 +18,7 @@ use vctx_core::embed::Embedder;
 use vctx_core::expand::{sanitize_variant, QueryExpander, MAX_VARIANTS};
 
 /// Reciprocal-rank-fusion constant; 60 is the standard IR choice and the
-/// one the reference product-style APIs behave well with.
+/// one production search APIs behave well with.
 const RRF_K: f64 = 60.0;
 
 pub struct SearchRequest<'a> {

@@ -44,7 +44,7 @@ CREATE TABLE workspace_user_group (
     PRIMARY KEY (group_id, user_id)
 );
 
--- Per-workspace role baselines (the reference product's "default access" knobs).
+-- Per-workspace role baselines ("default access" knobs).
 ALTER TABLE workspace ADD COLUMN admin_baseline   text NOT NULL DEFAULT 'edit'
     CHECK (admin_baseline   IN ('none', 'read', 'edit', 'full'));
 ALTER TABLE workspace ADD COLUMN member_baseline  text NOT NULL DEFAULT 'read'

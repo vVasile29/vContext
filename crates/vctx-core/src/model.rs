@@ -58,7 +58,7 @@ impl PrincipalKind {
 
 /// Access levels, ordered. `none < read < edit < full`.
 ///
-/// Inheritance rule (the reference product parity, by construction): the effective level
+/// Inheritance rule (by construction): the effective level
 /// is the **max** over the principal's workspace baseline and every grant
 /// on the node or any ancestor — so grants can only *widen* deeper into
 /// the tree, never narrow.

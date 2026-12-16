@@ -5,15 +5,14 @@ a versioned, access-controlled store of Markdown files with hybrid (keyword +
 semantic) retrieval, change review, continuous source sync, and first-class
 MCP / REST / CLI interfaces.
 
-Feature parity target: the reference product.ai (see `the-vendor-docs.example/`), rebuilt
-in Rust, open source.
+A full commercial-grade feature set, rebuilt in Rust as open source.
 
 ---
 
 ## 1. Product shape
 
-- **Self-hosted multi-tenant server.** A workspace is the tenant unit (the reference product
-  calls it a workspace; we keep the term). One deployment hosts many
+- **Self-hosted multi-tenant server.** A workspace is the tenant unit — the
+  industry term; we keep it. One deployment hosts many
   workspaces, many members, many API keys.
 - **Markdown is the content format.** Every file is UTF-8 Markdown.
   Metadata (frontmatter, protection flags, ACLs) is server-side, not baked
@@ -92,7 +91,7 @@ services defined in `core`; nothing imports `api`.
 ### 4.1 Identifiers
 
 - Every file/folder has a **stable `id` (UUIDv7)** that never changes across
-  rename or move. Paths are resolved views, not identities — mirrors the reference product:
+  rename or move. Paths are resolved views, not identities:
   clients may cache ids forever; paths may move under them.
 - `WorkspaceId`, `UserId`, `ApiKeyId`, `GroupId`, `ChangeId`, `EditId`.
 
@@ -132,7 +131,7 @@ skill(id, workspace_id, name, node_id, version, published)
 ### 4.3 Versions and changes
 
 - A **write** never mutates in place: it creates a `change` with one or more
-  `edit`s (the reference product parity: one change can touch many files atomically).
+  `edit`s: one change can touch many files atomically.
 - Unprotected + author has edit rights → change is applied immediately
   (auto-review), still recorded.
 - **Protected** files/folders (flag inherited from parent folders) → change
@@ -141,11 +140,11 @@ skill(id, workspace_id, name, node_id, version, published)
   if the live version moved, attempt **three-way merge** (`diffy`); clean
   merge applies, conflict moves the change to `conflicted` for explicit
   resolution. `resolve` accepts exactly the chosen subset of edits
-  atomically — same contract as the reference product's Resolve API.
+  atomically — one Resolve API contract.
 - Version history per file = `file_content` rows + git history (both expose
   diffs).
 
-### 4.4 Access control (the reference product's exact semantics)
+### 4.4 Access control (exact semantics)
 
 Levels: `none < read < edit < full`.
 
@@ -160,7 +159,7 @@ Evaluation for principal P on node N:
   holds direct grants, capped at read/edit unless inheriting.
 - Existence does not leak: unreadable nodes return not-found, and list
   endpoints filter invisibles **after** paging (cursor pagination is over the
-  raw tree; `hasMore` is authoritative, a short page ≠ end — the reference product parity).
+  raw tree; `hasMore` is authoritative, a short page ≠ end).
 - Connectors write as their own principal; their output lands in normal ACL
   scope (documented footgun: restricted source may write to readable folder).
 
@@ -205,7 +204,7 @@ and human interchange, not the serving store.
    lags by sub-second — acceptable; embedder failure degrades to
    keyword-only, flagged in health).
 
-### 6.2 Search modes (mirrors the reference product API)
+### 6.2 Search modes
 
 - `hybrid`: BM25 (`pg_search`) + cosine over `pgvector`, fused with **RRF**
   (reciprocal rank fusion, k=60). **Query expansion** (M13): one small
@@ -219,7 +218,7 @@ and human interchange, not the serving store.
 - `vector`: embeddings only.
 - `regex`: RE2 pattern over passage text, no expansion, no relevance rank.
 - Every mode returns either **passages** (matched snippets) or **distinct
-  files with full live text** — mode parameter, same shape as the reference product.
+  files with full live text** — mode parameter.
 - ACL filter is applied inside the SQL (vector + BM25 queries carry the
   readable-node predicate), never post-hoc in Rust.
 - Every search/read writes a `retrieval_log` row (principal, query, result
@@ -280,7 +279,7 @@ domain code.
 
 ### 7.1 REST API (axum, `/v1`)
 
-Mirrors the reference product's public API contract (cursor pagination, idempotency keys on
+Strict public API contract (cursor pagination, idempotency keys on
 POST, single-selector update rule — exactly one of `name`/`parentId`/
 `protected`, else reject):
 
@@ -353,8 +352,7 @@ struct Item { external_id, title, body_markdown, modified_at, action upsert|dele
 Sync run: `poll` → for each item, resolve target node → build a proposed
 change → **merge step**: an LLM pass (via `LlmProvider`) folds the new source
 content into the existing markdown file when the file is human+agent curated
-("work every relevant change into your context" — the reference product's continuous
-updates), or straight replace for `mirror` mode. Result flows through the
+("work every relevant change into your context"), or straight replace for `mirror` mode. Result flows through the
 normal change pipeline, so protection/review/ACLs apply unchanged.
 
 Builtin v1 connectors: `fs` (watched directory), `git` (repo docs),
@@ -365,13 +363,13 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 9. Conversational agent, Slack, skills
 
-- **Skills** (the reference product Skills distribution): a skill = markdown file with
+- **Skills**: a skill = markdown file with
   frontmatter (`name`, `description`, trigger hints) under `/.skills/` in the
   repo; `publish` snapshots a version; MCP exposes `list_skills` +
   `get_skill` so agents can self-serve instructions. Near-free to build.
 - **Structure files**: a `.context.md` file per folder whose content is
   injected as instructions for anything writing into that folder (merge
-  prompts, agent guidance). One lookup rule, same as the reference product's folder
+  prompts, agent guidance). One lookup rule for skill and folder
   structure files.
 - **Conversational agent / Slack tag**: deferred; they're just consumers of
   MCP + `LlmProvider`. Architecture guarantees nothing blocks them.
@@ -457,7 +455,7 @@ and a `docker compose` smoke run.
     cursor idempotence, update, clean-crawl delete, failure-suppressed
     delete; 48 tests total)*
 11. **M10 agent-grade API polish** — closing the contract gap surfaced by
-    a page-by-page read of the reference product's API docs: keyset pagination over the
+    a page-by-page audit of commercial APIs in this space: keyset pagination over the
     tree and the change ledger (opaque base64 cursors; ACL filtering lives
     in the SQL so pages are dense for every reader), `Idempotency-Key` on
     all POSTs (middleware inside the auth layer; stored-response replay,
@@ -564,6 +562,6 @@ semantics are a good future candidate from that design.
   live (e5-small → bge-small, ledger shows retired/active).
 - `pg_search` requires ParadeDB's Postgres image — acceptable for Compose,
   but document plain-Postgres fallback (FTS) for people who refuse images.
-- License: MIT vs AGPL (the reference product parity features + open source; AGPL
+- License: MIT vs AGPL (parity features + open source; AGPL
   protects against SaaS re-wrap; MIT maximizes adoption). Decide before first
   commit.

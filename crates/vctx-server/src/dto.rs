@@ -152,7 +152,7 @@ pub struct SetRoleReq {
 }
 
 /// Workspace access defaults: the baselines the admin/member roles start
-/// from (the reference product's "default access" knobs).
+/// from (the "default access" knobs).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSettingsReq {

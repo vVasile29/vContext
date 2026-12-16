@@ -4,7 +4,7 @@
 //! (`base_version`). When live content moved in the meantime we merge:
 //! `base` = the version both sides started from, `live` = current content,
 //! `proposed` = the edit being applied. Clean merges apply transparently
-//! (the reference product parity: "if the file changed first, the two versions are
+//! ("if the file changed first, the two versions are
 //! combined when possible"); conflicts surface to a reviewer with standard
 //! conflict markers, they are never silently resolved.
 

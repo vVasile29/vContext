@@ -17,8 +17,8 @@ context-repository pattern rebuilt in Rust.
 ## Why
 
 Companies' institutional knowledge lives in a dozen tools; AI agents need
-one authoritative, current, *safe-to-write* place. The reference product commercialized
-that shape ("context repository"); vContext is the open-source Rust
+one authoritative, current, *safe-to-write* place. The commercial world
+calls that shape a "context repository"; vContext is the open-source Rust
 implementation: self-hosted, Postgres-backed, Markdown-native, with one
 review/protection/audit path for human, agent, and connector writes.
 

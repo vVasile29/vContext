@@ -38,7 +38,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// Stable machine-readable error code (the reference product-style `file_not_found`).
+    /// Stable machine-readable error code (`file_not_found`, `conflict`, …).
     pub fn code(&self) -> &'static str {
         match self {
             Error::NotFound { .. } => "not_found",

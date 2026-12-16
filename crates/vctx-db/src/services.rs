@@ -669,7 +669,7 @@ impl Services {
             .collect())
     }
 
-    /// Exactly one selector per call (the reference product contract): rename XOR move XOR
+    /// Exactly one selector per call: rename XOR move XOR
     /// protect. Two or zero is rejected, never resolved by precedence.
     pub async fn update_node(
         &self,

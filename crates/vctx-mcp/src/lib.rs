@@ -49,7 +49,7 @@ fn fail_txt(msg: impl Into<String>) -> Result<String, ErrorData> {
     Ok(format!("error: {}", msg.into()))
 }
 
-/// Domain error → model-readable text (the reference product-style codes included so
+/// Domain error → model-readable text (stable machine codes included so
 /// agents can branch on them).
 fn fail_err(err: vctx_core::Error) -> ErrorData {
     // Storage/internal problems are protocol errors; everything else the

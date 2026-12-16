@@ -1,6 +1,6 @@
 -- ACLs (DESIGN.md §4.4, POC scope: api_key principals).
 --
--- Semantics (the reference product parity):
+-- Semantics:
 --   * A key with NO workspace-scope row has the owner default: full
 --     everywhere (backward compatible with every existing key).
 --   * A workspace-scope row sets that key's baseline (none|read|edit|full).
