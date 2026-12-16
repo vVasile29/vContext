@@ -5,10 +5,11 @@ Versioned, access-controlled Markdown with hybrid retrieval (keyword +
 semantic), change review, and first-class API/CLI interfaces — the
 context-repository pattern rebuilt in Rust.
 
-> POC status: **all milestones (M0–M6) are live and tested end-to-end** —
+> POC status: **all milestones (M0–M7) are live and tested end-to-end** —
 > tree, versions, change review, protection, merge-on-stale-write,
 > hybrid/keyword/regex search, retrieval audit log, per-key ACLs,
-> connectors with background sync, skills & structure files. See
+> connectors with background sync, skills & structure files, and two-way
+> git interchange (clone/edit/push ↔ commits per change). See
 > `DESIGN.md` for the architecture spec and `docs/API.md` for the
 > HTTP contract.
 
@@ -57,21 +58,106 @@ requirement — lives in [`docs/API.md`](docs/API.md).
 | **Connectors** — `Connector` trait + `fs` and `git` builtin, `source` registry with per-source schedules + background scheduler; imports run as the source's own ACL principal (`none` + `edit` on target), flow through the change pipeline so protection parks them | ✅ live-verified: mtime-cursor fs import, git history-diff with renames/deletes, scheduler picking up a commit unaided, protected-target parking |
 | **Skills & structure files** — `/.skills/*.md` with frontmatter (`vctx skills publish/list/get`), `.context.md` folder instruction chain (`vctx context <path>`), exposed to agents via MCP | ✅ |
 | **MCP server** — `rmcp` Streamable HTTP at `/mcp` + stdio bridge (`vctx bridge`); 13 tools: search/read/write/update/propose/changes/accept/reject/ls/whoami/skills/context | ✅ live-verified incl. protected-park and merge-conflict UX over the protocol, and ACL enforcement identical to REST |
+| **Git interchange** — bare repo per workspace: committer (one commit per applied change, principal as author, `Change-Id` trailer, reconcile pass = repo tree always equals live tree) + importer (pushed commits admitted as changes by the `git` principal; renames, three-way merge, conflicted parking; ref CAS vs human pushes) | ✅ live-verified: history backfill on enable, clone→edit→push admitted, protected pushes parked (replace *and* create), divergent edits merged, same-line conflict parked with live intact, force-push history rewrite degraded to safe replay |
 | LLM merge mode for connector sync, remote git URLs, website crawler | post-POC backlog |
 
-## Architecture (one paragraph)
+## How the code is organized
 
-Seven crates: `vctx-core` (pure domain: ids, changes, chunking, merge, the
-`Embedder` + `Connector` traits), `vctx-db` (Postgres: tree via recursive
-CTEs, append-only versions, change pipeline, ACLs, FTS + pgvector index,
-RRF), `vctx-embed` (fastembed ONNX runner behind the trait), `vctx-mcp`
-(MCP tools), `vctx-connectors` (builtin `fs` + `git`), `vctx-server` (axum
-REST + mounted MCP + sync scheduler), `vctx-cli`. Every mutating write
-is a **change** with atomic edits; protection intercepts into review;
-stale bases merge. Every vector belongs to an **embedding generation**
-(`provider/model/dims`); search only ever queries the active one, so
-replacing the embedding model is a config value and a reindex — never a
-schema fight.
+> **What is a crate?** Rust's package unit — a self-contained bundle of
+> code with a name and a manifest, like an npm package or a Python
+> distribution, except built into the language's tooling. A crate is
+> either a *library* other code links against or a *binary* you can run.
+> vContext is a **workspace**: one repository holding several crates that
+> depend on each other, so they share one lockfile, build together, and
+> can never drift versions.
+
+The reason to split at all: every crate is **one reason to change**, and
+dependencies only ever point downward. Replacing the embedding model
+touches one crate; speaking a second protocol touches one crate; the
+domain rules can be tested with no server, no database, no network.
+
+### The map
+
+```
+        your terminal              someone's AI client
+        ┌──────────┐         ┌──────────────────────────┐
+        │ vctx-cli │         │ Claude, Cursor, any MCP… │
+        └────┬─────┘         └───────────┬──────────────┘
+             │ REST (HTTP+JSON)          │ MCP (HTTP, or stdio via `vctx bridge`)
+        ┌────▼───────────────────────────▼────┐
+        │             vctx-server             │   the assembler + heartbeat
+        │   auth · REST · /mcp · scheduler    │
+        └──┬────────┬─────────┬─────────┬─────┘
+           │        │         │         │
+     ┌─────▼───┐ ┌──▼──────┐ ┌▼────────┐ ┌▼─────────┐
+     │ vctx-db │ │vctx-mcp │ │ vctx-   │ │ vctx-git │
+     │         │ │         │ │connec-  │ │          │
+     │         │ │         │ │tors     │ │          │
+     └────┬────┘ └─────────┘ └───┬─────┘ └────┬─────┘
+          │              ┌─────▼─────┐        │
+          │ SQL          │ vctx-embed│        │ git plumbing
+          ▼              └─────┬─────┘        ▼
+     ┌──────────┐              ▼         ┌──────────────┐
+     │PostgreSQL│        ONNX model      │ bare .git    │
+     │ pgvector │        (in-process)    │ repo on disk │
+     └──────────┘                        └──────────────┘
+
+     every crate above depends on vctx-core — drawn once, everywhere:
+
+     ┌────────────────────────────────────────────────────────┐
+     │ vctx-core: shared types (Node, Change, Principal…),    │
+     │ the merge algorithm, chunking, and the Embedder +      │
+     │ Connector contracts. Pure data + rules, zero I/O.      │
+     └────────────────────────────────────────────────────────┘
+```
+
+### Each crate as a black box
+
+| Crate | Runnable? | Black-box role | Why it exists on its own |
+|---|---|---|---|
+| `vctx-core` | no | The **dictionary and rulebook**. Defines what a node, a change, an ACL level *is*; the three-way merge; how documents chunk for indexing; the `Embedder` and `Connector` traits (interfaces everyone else implements or consumes). | If the vocabulary lived anywhere else, every other crate would have to agree with an implementation instead of a definition. Pure functions = the safety-critical rules (merge, protection gating types) are testable in microseconds with no database. |
+| `vctx-db` | no | The **vault**. Everything stored: the tree (paths are computed views, renames are one-row updates), append-only content versions, the change pipeline (propose → park → accept/reject/merge), ACL evaluation, keyword + vector search in SQL, and the `Services` object every transport calls. | Postgres can be swapped wholesale without touching a single HTTP or MCP handler — and the *only* place permission checks run is `Services`, so no transport can accidentally skip them. |
+| `vctx-embed` | no | The **brain**. Turns text into vectors using real ML models (fastembed/ONNX, downloaded on first use). Implements the `Embedder` trait from core. | Embedding models churn faster than anything else in the stack. Isolating it means a model swap is one env var (`VCTX_EMBEDDER`) plus a reindex — the storage layer enforces the rest via embedding generations. |
+| `vctx-mcp` | no | The **agent-facing script**. Defines the MCP tools an AI client sees (search, read, write, propose, accept…) and maps them onto `Services` calls. | MCP is a protocol that evolves on its own schedule; the REST side shouldn't care. Agents and humans must hit the exact same enforcement, so this crate holds *no* logic — translation only. |
+| `vctx-connectors` | no | The **importers**. Pluggable readers of external systems — `fs` (a directory) and `git` (a repo's history diff) — behind the `Connector` trait, each with a cursor for incremental runs. | Adding “Notion”, “Confluence”, “Slack export” means one new struct implementing `poll()`. The sync engine, ACLs and change pipeline never change: connector output is just “items to upsert/delete”. |
+| `vctx-git` | no | The **archive and the human front door**. Maintains a bare git repo per workspace: applied database changes become commits (one per change, author + `Change-Id` trailer); commits humans push are admitted back as changes through the ordinary review pipeline. | Git is a whole subsystem (plumbing commands, tree building, rename detection, ref compare-and-swap). Keeping it behind a `sync()` call means the storage layer never shells out and humans can clone/push without ever seeing the database. |
+| `vctx-server` | **yes** (`vcontext`) | The **assembler**. Builds the object graph (DB pool, embedder, engines), serves REST, mounts MCP at `/mcp`, and runs the scheduler heartbeat that fires due syncs and git passes. | This is the composition root: the one crate allowed to know every other crate's name. Deployments that want only some parts still get clean seams. |
+| `vctx-cli` | **yes** (`vctx`) | The **human hands**. `init`, `ls/cat/put`, `search`, `changes`, `key grant`, `source`, `git sync`, plus `bridge` (lets stdio-only AI clients talk to the server). | It deliberately speaks *only* the public REST API — no privileged back door. Whatever the CLI can do, any integration can do; if the CLI can do it, the API is honest. |
+
+### Following one write through the crates
+
+`vctx put guides/deploy.md --from draft.md` into a **protected** folder:
+
+1. **vctx-cli** reads the file, sends `POST /v1/files` with the bearer key.
+2. **vctx-server** authenticates the key into a `Principal` (a
+   `vctx-core` type) and routes to a handler that calls `Services`.
+3. **vctx-db** `Services` checks the ACL, sees the target folder is
+   protected, and records a `change` with one edit — status
+   `awaitingReviewer`. Nothing is written to the tree.
+4. A reviewer runs `vctx changes accept <id>`; **vctx-db** applies the
+   edit (consulting **vctx-core**'s three-way merge if the base went
+   stale), appends a content version, and re-chunks the file — asking
+   **vctx-embed** for fresh vectors before storing them.
+5. The **vctx-server** scheduler tick asks **vctx-git** to pass over the
+   workspace; the applied change becomes a commit in the bare repo, so
+   `git clone && git log` now shows the same event with the same author.
+
+And the reverse: a human `git push` to that bare repo → next pass,
+**vctx-git** admits each commit as a change from its per-workspace `git`
+principal (baseline `edit`) — so pushed content into a protected folder
+parks for review exactly like an agent's write would.
+
+### The two rules that keep it honest
+
+- **One seam, one implementation.** There is exactly one `Services`
+  (permission checks), one `Embedder` consumption point (generations),
+  one place changes are applied. Flexibility comes from the trait
+  boundaries, not from parallel code paths.
+- **Every writer is equal.** Keys, sources, the git importer, and the
+  CLI all travel the same change pipeline with the same ACL and
+  protection semantics — there is no admin path around the rules
+  (owner-level *gates*, like enabling git, are still explicit checks
+  in `Services`).
 
 ## Connect your AI client (MCP)
 
@@ -156,6 +242,32 @@ A source runs as its own ACL principal, created with `none` workspace
 baseline + `edit` on its target folder — least privilege by construction,
 enforced by the same ACL rules as API keys. Importing into a protected
 folder parks every imported file for review.
+
+## Git interchange
+
+Every workspace can carry a bare git repo that mirrors it both ways —
+the human interchange and audit archive beside the database:
+
+```bash
+vctx git sync                      # first run enables git for the workspace
+vctx git status                    # repo path, agreed head, pending changes
+git clone <repoPath> && cd <repoPath> && $EDITOR notes.md && git push
+vctx git sync                      # or just wait for the 30 s scheduler pass
+```
+
+- **Out:** every applied change becomes exactly one commit — author from
+  the principal that made it (`api:…`, `source:…`, key name), message from
+  the change note, plus a `Change-Id:` trailer tying commit ↔ change row.
+- **In:** pushed commits are admitted as changes through the *ordinary*
+  pipeline as the workspace's `git` principal (baseline `edit`): renames
+  keep node ids, protected targets park for review, concurrent edits
+  three-way merge, and true conflicts park as `conflicted` with the live
+  tree untouched.
+- **Postgres stays the source of truth:** a reconcile pass guarantees the
+  tree at head equals the live tree; parked imports keep their pushed
+  content in the repo until a reviewer decides. Ref moves are
+  compare-and-swap, so a push racing our commit is re-imported, never
+  clobbered.
 
 ## Skills & structure files
 

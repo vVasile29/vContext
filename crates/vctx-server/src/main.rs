@@ -20,6 +20,7 @@ use vctx_db::services::Services;
 pub struct AppState {
     pub services: Services,
     pub engine: sync::SyncEngine,
+    pub git: vctx_git::GitEngine,
 }
 
 #[tokio::main]
@@ -75,12 +76,19 @@ async fn main() -> anyhow::Result<()> {
             Services::new(db.clone(), embedder.clone()),
             vctx_connectors::Registry::builtin(),
         ),
+        git: vctx_git::GitEngine::new(
+            Services::new(db.clone(), embedder.clone()),
+            std::env::var("VCTX_DATA").unwrap_or_else(|_| "data".into()),
+        ),
         services: Services::new(db, embedder),
     });
 
-    // Continuous updates: heartbeat that runs whichever sources are due.
+    // Continuous updates: heartbeat that runs whichever sources are due,
+    // plus the git pass (import pushes / commit applied changes) for
+    // workspaces with git enabled.
     tokio::spawn(sync::scheduler(
         Arc::new(state.engine.clone()),
+        Arc::new(state.git.clone()),
         state.services.clone(),
     ));
 
@@ -124,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
             axum::routing::delete(api::delete_source),
         )
         .route("/v1/sources/{id}/sync", post(api::sync_source))
+        .route("/v1/git/status", get(api::git_status))
+        .route("/v1/git/sync", post(api::git_sync))
         .route("/v1/skills", get(api::list_skills).post(api::publish_skill))
         .route("/v1/skills/{name}", get(api::get_skill))
         .route("/v1/context", get(api::folder_context))

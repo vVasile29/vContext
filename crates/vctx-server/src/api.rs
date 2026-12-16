@@ -597,6 +597,25 @@ pub async fn sync_source(
     Ok(Json(serde_json::to_value(report).unwrap_or_default()))
 }
 
+/// Git interchange status for this workspace (owner only).
+pub async fn git_status(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let status = state.git.status_for(&principal).await?;
+    Ok(Json(serde_json::to_value(status).unwrap_or_default()))
+}
+
+/// Enable (on first call) and run one git pass: admit pushed commits,
+/// commit applied changes, reconcile drift. Owner only.
+pub async fn git_sync(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+) -> ApiResult<serde_json::Value> {
+    let report = state.git.sync_for(&principal).await?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
 // ------------------------------------------------------------------- skills
 
 /// GET /v1/skills — every `/.skills/*.md` with parsed frontmatter.

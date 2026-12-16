@@ -34,6 +34,7 @@ pub struct Principal {
 pub enum PrincipalKind {
     ApiKey,
     Source,
+    Git,
 }
 
 impl PrincipalKind {
@@ -41,6 +42,7 @@ impl PrincipalKind {
         match self {
             PrincipalKind::ApiKey => "api_key",
             PrincipalKind::Source => "source",
+            PrincipalKind::Git => "git",
         }
     }
 }

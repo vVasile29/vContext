@@ -391,11 +391,11 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅** — REST + CLI + MCP
+**Done (POC + M7): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅** — REST + CLI + MCP
 server (13 tools) + stdio bridge + per-key ACLs + connectors (`fs`, `git`)
 with scheduler + skills + structure files + docs/CI. Live-verified matrix
-in README. Post-POC backlog (spec'd, not built): git committer/importer
-(§5), connector LLM-merge mode, remote git URLs + website crawler,
+in README. Post-POC backlog (spec'd, not built):
+connector LLM-merge mode, remote git URLs + website crawler,
 users/groups (same `Principal` shape), conversational agent/Slack (§9).
 
 1. **M0 skeleton** — workspace, server boots, migrations, `node` CRUD + tree,
@@ -418,6 +418,23 @@ nice-to-haves; README + DESIGN + API.md carry the POC.
 
 Each milestone ends with integration tests against a Postgres (testcontainers)
 and a `docker compose` smoke run.
+
+8. **M7 git interchange** — bare repo per workspace; committer (one commit
+   per applied change, `Change-Id` trailer, principal as author, reconcile
+   pass guaranteeing tree-at-head == live tree) + importer (pushed commits
+   admitted as changes through the ordinary pipeline as a per-workspace
+   `git` principal with baseline `edit`; rename-aware, three-way merge for
+   stale bases, true conflicts park as `conflicted`; ref moves are
+   compare-and-swap against human pushes). REST `GET /v1/git/status`,
+   `POST /v1/git/sync` + `vctx git status|sync` + scheduler pass.
+   *(done — live-verified matrix in README)*
+
+Post-POC decision record: an internal tool ("Amber") was evaluated as a
+replacement for git here and rejected — it is a value-granular *store*
+(axes, freezing, per-cell merges) with no clone/push interchange protocol,
+which is precisely what §5 needs; vContext's store is Postgres and git
+plays the "adapter, not replacement" role. Freeze/release snapshot
+semantics are a good future candidate from that design.
 
 ---
 

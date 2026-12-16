@@ -204,8 +204,7 @@ impl Services {
     ) -> vctx_core::Result<bool> {
         self.require_owner(p, "revoking access").await?;
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
-        let removed =
-            acl::revoke(&mut tx, PrincipalKind::ApiKey.as_str(), key_id, node_id).await?;
+        let removed = acl::revoke(&mut tx, PrincipalKind::ApiKey.as_str(), key_id, node_id).await?;
         tx.commit().await.map_err(crate::err::e)?;
         Ok(removed)
     }
@@ -356,7 +355,9 @@ impl Services {
         }
         self.require(p, file_id, Level::Edit, &node.path).await?;
         let change_id = vctx_core::new_id();
-        let status = if node.protected {
+        // Protection is subtree-wide (`is_protected` walks ancestors): a
+        // replace inside a protected folder parks exactly like a create.
+        let status = if nodes::is_protected(&mut *tx, file_id).await? {
             ChangeStatus::AwaitingReviewer
         } else {
             ChangeStatus::Applied
@@ -550,7 +551,7 @@ impl Services {
         let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
         let node = nodes::get_by_id(&mut *tx, p.workspace_id, id).await?;
         self.require(p, id, Level::Edit, &node.path).await?;
-        if node.protected {
+        if nodes::is_protected(&mut *tx, id).await? {
             return Err(Error::Conflict("file or folder is protected".into()));
         }
         if node.kind == NodeKind::Folder
@@ -863,6 +864,66 @@ impl Services {
         status: &str,
     ) -> vctx_core::Result<()> {
         sources::record_run(self.db.pool(), id, cursor, status).await
+    }
+
+    // ------------------------------------------------------------------ git
+
+    /// The principal the git importer acts as: baseline `edit` (granted at
+    /// enable time), so pushed content goes through the same protection
+    /// gates as any other writer.
+    pub fn git_principal(ws: Id, import_principal: Id) -> Principal {
+        Principal {
+            workspace_id: ws,
+            key_id: import_principal,
+            actor: "git".into(),
+            kind: PrincipalKind::Git,
+        }
+    }
+
+    /// Public owner gate for engines the transports delegate to (git sync).
+    pub async fn require_full(&self, p: &Principal, what: &str) -> vctx_core::Result<()> {
+        self.require_owner(p, what).await
+    }
+
+    /// Park a git import that truly conflicts with live content: the
+    /// change row exists for a human to review, live files are untouched.
+    /// Mirrors what the apply path does for conflicted direct writes.
+    pub async fn park_import_conflict(
+        &self,
+        p: &Principal,
+        note: &str,
+        node_id: Id,
+        target_path: &str,
+        base_version: Option<i32>,
+        body: &str,
+    ) -> vctx_core::Result<Change> {
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        let change_id = vctx_core::new_id();
+        changes::insert_with_reason(
+            &mut *tx,
+            change_id,
+            p.workspace_id,
+            &p.actor,
+            note,
+            ChangeStatus::Conflicted,
+            Some("git import conflicts with live content"),
+        )
+        .await?;
+        changes::insert_edit(
+            &mut *tx,
+            vctx_core::new_id(),
+            change_id,
+            Some(node_id),
+            target_path,
+            EditKind::Replace,
+            base_version,
+            Some(body),
+        )
+        .await?;
+        let (change, _) = changes::get_with_edits(&mut tx, p.workspace_id, change_id).await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        tracing::info!(change = %change_id, path = target_path, "git import parked: merge conflict");
+        Ok(change)
     }
 
     // ---------------------------------------------------------------- skills

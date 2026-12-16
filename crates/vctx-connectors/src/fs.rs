@@ -87,7 +87,6 @@ impl Connector for FsConnector {
 
 #[cfg(test)]
 mod tests {
-    
 
     #[test]
     fn empty_cursor_reads_everything() {

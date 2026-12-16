@@ -6,6 +6,7 @@ members = [
     "crates/vctx-embed",
     "crates/vctx-mcp",
     "crates/vctx-connectors",
+    "crates/vctx-git",
     "crates/vctx-server",
     "crates/vctx-cli",
 ]
@@ -37,12 +38,13 @@ sqlx = { version = "0.8", default-features = false, features = [
     "migrate",
     "macros",
 ] }
-uuid = { version = "1", features = ["v4", "v7", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 # domain
 diffy = "0.4"
 # crypto for api keys
 sha2 = "0.10"
+sha1 = "0.10"
 hex = "0.4"
 # errors + logging
 thiserror = "2"
@@ -64,6 +66,7 @@ vctx-db = { path = "crates/vctx-db" }
 vctx-embed = { path = "crates/vctx-embed" }
 vctx-mcp = { path = "crates/vctx-mcp" }
 vctx-connectors = { path = "crates/vctx-connectors" }
+vctx-git = { path = "crates/vctx-git" }
 
 [profile.release]
 lto = "thin"

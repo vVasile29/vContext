@@ -74,15 +74,37 @@ pub async fn insert<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    sqlx::query("INSERT INTO \"change\" (id, workspace_id, author, note, status) VALUES ($1, $2, $3, $4, $5)")
-        .bind(id)
-        .bind(ws)
-        .bind(author)
-        .bind(note)
-        .bind(status.as_str())
-        .execute(exec)
-        .await
-        .map_err(e)?;
+    insert_with_reason(exec, id, ws, author, note, status, None).await
+}
+
+/// Like [`insert`], with a reason recorded up front (parked-on-arrival
+/// changes, e.g. conflicted git imports, never pass through `set_status`).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_with_reason<'e, E>(
+    exec: E,
+    id: Id,
+    ws: Id,
+    author: &str,
+    note: &str,
+    status: ChangeStatus,
+    reason: Option<&str>,
+) -> vctx_core::Result<()>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    sqlx::query(
+        "INSERT INTO \"change\" (id, workspace_id, author, note, status, reason) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(ws)
+    .bind(author)
+    .bind(note)
+    .bind(status.as_str())
+    .bind(reason)
+    .execute(exec)
+    .await
+    .map_err(e)?;
     Ok(())
 }
 

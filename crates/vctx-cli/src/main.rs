@@ -102,6 +102,11 @@ enum Cmd {
     },
     /// Print the .context.md instruction chain for a path
     Context { path: String },
+    /// Git interchange: a cloneable repo mirroring this workspace
+    Git {
+        #[command(subcommand)]
+        cmd: GitCmd,
+    },
     /// Rebuild the search index for all files
     Reindex,
     /// MCP-over-stdio bridge: speak MCP on stdin/stdout, forward to the
@@ -184,6 +189,15 @@ enum SourceCmd {
     Sync { source: String },
     /// Remove a source (its imported files stay; its access grants are revoked)
     Rm { source: String },
+}
+
+#[derive(Subcommand)]
+enum GitCmd {
+    /// Show git state: repo path, agreed head, changes waiting to commit
+    Status,
+    /// Enable on first use, then one pass: admit pushed commits, commit
+    /// applied changes, reconcile the tree
+    Sync,
 }
 
 #[derive(Subcommand)]
@@ -809,6 +823,54 @@ async fn main() -> Result<()> {
                 api.call(reqwest::Method::DELETE, &format!("/v1/sources/{id}"), None)
                     .await?;
                 println!("source removed (imported files stay)");
+            }
+        },
+        Cmd::Git { cmd } => match cmd {
+            GitCmd::Status => {
+                let v = api
+                    .call(reqwest::Method::GET, "/v1/git/status", None)
+                    .await?;
+                if !v["enabled"].as_bool().unwrap_or(false) {
+                    println!("git is not enabled for this workspace — run `vctx git sync`");
+                } else {
+                    println!("repo:    {}", v["repoPath"].as_str().unwrap_or("?"));
+                    println!("head:    {}", v["head"].as_str().unwrap_or("-"));
+                    if let Some(ext) = v["externalHead"].as_str() {
+                        if ext != v["head"].as_str().unwrap_or("") {
+                            println!("pushed:  {ext}  (not admitted yet — `vctx git sync`)");
+                        }
+                    }
+                    println!(
+                        "pending: {} applied change(s) waiting to commit",
+                        v["pendingChanges"].as_i64().unwrap_or(0)
+                    );
+                    if let Some(s) = v["lastStatus"].as_str() {
+                        println!("last:    {s}");
+                    }
+                }
+            }
+            GitCmd::Sync => {
+                let v = api
+                    .call(reqwest::Method::POST, "/v1/git/sync", Some(json!({})))
+                    .await?;
+                println!(
+                    "{} committed, {} commits imported ({} files, {} parked), reconcile {}",
+                    v["committedChanges"].as_i64().unwrap_or(0),
+                    v["importedCommits"].as_i64().unwrap_or(0),
+                    v["admitted"].as_i64().unwrap_or(0),
+                    v["parked"].as_i64().unwrap_or(0),
+                    if v["reconciled"].as_bool().unwrap_or(false) {
+                        "wrote a commit"
+                    } else {
+                        "clean"
+                    },
+                );
+                println!("head:    {}", v["head"].as_str().unwrap_or("-"));
+                if let Some(errs) = v["errors"].as_array() {
+                    for e in errs.iter().take(5) {
+                        println!("  ! {}", e.as_str().unwrap_or(""));
+                    }
+                }
             }
         },
         Cmd::Skills { cmd } => match cmd {

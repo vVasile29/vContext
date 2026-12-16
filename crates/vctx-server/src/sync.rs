@@ -190,7 +190,9 @@ fn summarize(r: &SyncReport) -> String {
 /// The scheduler loop: a slow heartbeat that asks the DB which sources are
 /// due (per-source schedule) and runs them. One run at a time keeps Postgres
 /// and embedder load predictable; sources are due every `schedule_secs`.
-pub async fn scheduler(engine: Arc<SyncEngine>, services: Services) {
+/// Each tick also runs one git pass per enabled workspace (cheap when the
+/// repo head has not moved).
+pub async fn scheduler(engine: Arc<SyncEngine>, git: Arc<vctx_git::GitEngine>, services: Services) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -207,5 +209,6 @@ pub async fn scheduler(engine: Arc<SyncEngine>, services: Services) {
                 tracing::warn!(source = %src.name, error = %err, "scheduled sync failed");
             }
         }
+        git.tick().await;
     }
 }

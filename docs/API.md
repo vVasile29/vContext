@@ -94,6 +94,31 @@ grants on self or ancestors) — deeper grants widen, never narrow.
 | `DELETE /v1/sources/{id}` | **204**; revokes the source's grants, keeps imported files |
 | `POST /v1/sources/{id}/sync` | run now → `{polled, created, updated, deleted, parked, skipped, errors[]}` |
 
+## Git interchange
+
+Postgres stays the source of truth; each workspace may have a bare git
+repo that mirrors applied changes as commits (one per change, `Change-Id`
+trailer, author from the change's principal) and admits pushed commits
+back as changes through the ordinary pipeline — protection parks them,
+stale writes three-way merge, true conflicts park as `conflicted`.
+
+| | |
+|---|---|
+| `GET /v1/git/status` | `{enabled, repoPath, head, externalHead, pendingChanges, lastCommitAt, lastImportAt, lastStatus, importPrincipal}` — needs owner |
+| `POST /v1/git/sync` | enable on first call, then one pass (import pushed commits → commit applied changes → reconcile drift) → `{importedCommits, admitted, parked, committedChanges, reconciled, head, errors[]}` — needs owner |
+
+Notes:
+
+- The importer acts as a per-workspace principal (type `git`, deterministic
+  id, baseline `edit`): pushed content writes anything unprotected, and
+  protected targets answer as review-parked changes.
+- While a git import is parked, the repo keeps the pushed content on that
+  path; after review the reconcile/commit passes re-align it with the
+  live tree.
+- The scheduler runs one pass per enabled workspace every 30 s; the
+  endpoint forces an immediate pass.
+- Humans: `git clone <repoPath>`, edit, `git push`.
+
 ## Skills & context
 
 | | |
