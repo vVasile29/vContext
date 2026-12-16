@@ -216,3 +216,98 @@ async fn edit_level_agent_cannot_review() {
     let (c, _) = env.services.get_change(&env.owner, change).await.unwrap();
     assert_eq!(c.status, ChangeStatus::AwaitingReviewer);
 }
+
+#[tokio::test]
+async fn governance_tools_identity_and_rosters() {
+    let env = Env::new().await;
+    let server = mcp(&env);
+
+    // whoami as an API key: kind + name, no workspace role.
+    let me = server.whoami().await.unwrap();
+    assert!(me.contains("api_key 'test:owner'"), "me: {me}");
+    assert!(!me.contains("role:"), "keys carry no role: {me}");
+
+    // Invite a person; roster shows the invite.
+    env.services
+        .add_member(
+            &env.owner,
+            None,
+            Some("dana@vasile.example"),
+            Some("Dana"),
+            "member",
+        )
+        .await
+        .unwrap();
+    let roster = server.list_members().await.unwrap();
+    assert!(roster.contains("dana@vasile.example"), "roster: {roster}");
+    assert!(roster.contains("member"), "roster: {roster}");
+    assert!(roster.contains("[invited]"), "roster: {roster}");
+
+    // First OIDC login links the invite and mirrors the eng group.
+    let (_ws, dana_id, _role, gids) = vctx_db::users::resolve_login(
+        env.services.db_pool(),
+        Some(env.ws),
+        "kc-dana",
+        Some("dana@vasile.example"),
+        Some("Dana Ops"),
+        &["eng".to_string()],
+    )
+    .await
+    .unwrap()
+    .expect("membership exists");
+    let roster = server.list_members().await.unwrap();
+    assert!(roster.contains("[linked]"), "roster: {roster}");
+    let groups = server.list_groups().await.unwrap();
+    assert!(groups.contains("eng"), "groups: {groups}");
+    assert!(groups.contains("1 member"), "groups: {groups}");
+
+    // whoami as a person: role and mirrored groups surface, like /v1/me.
+    let dana = vctx_core::Principal {
+        workspace_id: env.ws,
+        key_id: dana_id,
+        actor: "Dana Ops".into(),
+        kind: vctx_core::PrincipalKind::User,
+        groups: gids,
+    };
+    let me = VctxMcp::new(env.services.clone(), dana)
+        .whoami()
+        .await
+        .unwrap();
+    assert!(me.contains("user 'Dana Ops'"), "me: {me}");
+    assert!(me.contains("role: member"), "me: {me}");
+    assert!(me.contains("groups: eng"), "me: {me}");
+}
+
+#[tokio::test]
+async fn governance_rosters_are_owner_only() {
+    let env = Env::new().await;
+    let (kid, _plain) = env
+        .services
+        .create_api_key(&env.owner, "reader-agent")
+        .await
+        .unwrap();
+    let reader = vctx_core::Principal {
+        workspace_id: env.ws,
+        key_id: kid,
+        actor: "test:reader-agent".into(),
+        kind: vctx_core::PrincipalKind::ApiKey,
+        groups: Vec::new(),
+    };
+    env.services
+        .grant_access(&env.owner, kid, None, Level::Read)
+        .await
+        .unwrap();
+    let agent = VctxMcp::new(env.services.clone(), reader);
+
+    // Same owner gate as REST /v1/members & /v1/groups — as readable text.
+    let t = agent.list_members().await.unwrap();
+    assert!(
+        t.starts_with("error:") && t.contains("forbidden"),
+        "text: {t}"
+    );
+    let t = agent.list_groups().await.unwrap();
+    assert!(
+        t.starts_with("error:") && t.contains("forbidden"),
+        "text: {t}"
+    );
+}

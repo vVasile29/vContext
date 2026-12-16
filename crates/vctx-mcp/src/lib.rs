@@ -184,14 +184,37 @@ impl VctxMcp {
     }
 
     #[tool(
-        description = "Who you are acting as: workspace id and credential name.",
+        description = "Who you are acting as: credential kind and name, workspace id, workspace \
+                       role (people only) and mirrored IdP groups. Check this before governance \
+                       calls — membership listing needs owner.",
         annotations(read_only_hint = true)
     )]
-    async fn whoami(&self) -> String {
-        format!(
-            "workspace {} as key '{}'",
-            self.principal.workspace_id, self.principal.actor
+    pub async fn whoami(&self) -> Result<String, ErrorData> {
+        let role = self
+            .services
+            .actor_role(&self.principal)
+            .await
+            .map_err(fail_err)?;
+        let groups = vctx_db::users::group_names(
+            self.services.db_pool(),
+            self.principal.workspace_id,
+            &self.principal.groups,
         )
+        .await
+        .map_err(fail_err)?;
+        let mut out = format!(
+            "workspace {} as {} '{}'",
+            self.principal.workspace_id,
+            self.principal.kind.as_str(),
+            self.principal.actor
+        );
+        if let Some(r) = role {
+            out.push_str(&format!("  role: {r}"));
+        }
+        if !groups.is_empty() {
+            out.push_str(&format!("  groups: {}", groups.join(", ")));
+        }
+        Ok(out)
     }
 
     #[tool(
@@ -573,6 +596,66 @@ impl VctxMcp {
                 c.status.as_str()
             ))])),
             Err(e) => fail(format!("{} ({})", e, e.code())),
+        }
+    }
+
+    #[tool(
+        description = "Workspace member roster (owner-only): one line per person — user id, role, \
+                       email/display, and whether an OIDC login has linked them yet.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn list_members(&self) -> Result<String, ErrorData> {
+        match self.services.list_members(&self.principal).await {
+            Ok(ms) => {
+                if ms.is_empty() {
+                    return Ok("(no member users)".into());
+                }
+                let mut out = String::new();
+                for m in ms {
+                    out.push_str(&format!(
+                        "{}  {:6}  {}  [{}]\n",
+                        m.user_id,
+                        m.role,
+                        m.email.as_deref().or(m.display.as_deref()).unwrap_or("?"),
+                        if m.subject.is_some() {
+                            "linked"
+                        } else {
+                            "invited"
+                        },
+                    ));
+                }
+                Ok(out)
+            }
+            Err(e) => fail_txt(format!("{} ({})", e, e.code())),
+        }
+    }
+
+    #[tool(
+        description = "Workspace groups mirrored from IdP logins (owner-only): id, name, current \
+                       member count. Groups are what ACL grants can address.",
+        annotations(read_only_hint = true)
+    )]
+    pub async fn list_groups(&self) -> Result<String, ErrorData> {
+        match self.services.list_groups(&self.principal).await {
+            Ok(gs) => {
+                if gs.is_empty() {
+                    return Ok(
+                        "(no groups yet — they appear as people with IdP groups log in)".into(),
+                    );
+                }
+                let mut out = String::new();
+                for g in gs {
+                    out.push_str(&format!(
+                        "{}  {}  ({} member{})\n",
+                        g.id,
+                        g.name,
+                        g.members.len(),
+                        if g.members.len() == 1 { "" } else { "s" }
+                    ));
+                }
+                Ok(out)
+            }
+            Err(e) => fail_txt(format!("{} ({})", e, e.code())),
         }
     }
     #[tool(
