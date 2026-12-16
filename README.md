@@ -38,6 +38,9 @@ vctx changes list
 vctx changes accept <id>
 vctx changes show <id>                  # edit ids + per-edit resolution
 vctx changes resolve <id> --accept <edit,edit> --reject <edit>
+
+cargo run -p vctx-tui                   # terminal workspace: browse · search · review · people
+vctx-tui --check                        # headless: server health + credentials
 ```
 
 The full HTTP contract — every route, payload shape, error code, and ACL
@@ -65,6 +68,7 @@ requirement — lives in [`docs/API.md`](docs/API.md).
 | **Git interchange** — bare repo per workspace: committer (one commit per applied change, principal as author, `Change-Id` trailer, reconcile pass = repo tree always equals live tree) + importer (pushed commits admitted as changes by the `git` principal; renames, three-way merge, conflicted parking; ref CAS vs human pushes) | ✅ live-verified: history backfill on enable, clone→edit→push admitted, protected pushes parked (replace *and* create), divergent edits merged, same-line conflict parked with live intact, force-push history rewrite degraded to safe replay |
 | **Agent-grade API contract** — keyset pagination (`cursor`/`hasMore`, ACL-dense because filtering is in SQL), `Idempotency-Key` on every POST (replay-with-stored-response, mismatch/in-flight refusals, 5xx frees the key), `target: "files"` search returning distinct files with full live content | ✅ live-verified: paged 7 files in 3 dense pages, replayed a 201 without a second write, refused same-key-different-body with 409 |
 | LLM merge mode for connector sync, remote git URLs | post-POC backlog |
+| **Terminal workspace** — `vctx-tui` (ratatui): lazy tree, markdown reader + history, `$EDITOR` roundtrip with optimistic concurrency, search with mode/expand toggles, review queue with per-edit marking → real partial resolve, members/groups | ✅ live-verified over a scripted pty: all ten flows incl. partial resolve landing `partiallyApplied`, 16/16 editor handovers, `--check` |
 
 ## How the code is organized
 
@@ -87,7 +91,8 @@ domain rules can be tested with no server, no database, no network.
         your terminal              someone's AI client
         ┌──────────┐         ┌──────────────────────────┐
         │ vctx-cli │         │ Claude, Cursor, any MCP… │
-        └────┬─────┘         └───────────┬──────────────┘
+        │ vctx-tui │         └───────────┬──────────────┘
+        └────┬─────┘                     │
              │ REST (HTTP+JSON)          │ MCP (HTTP, or stdio via `vctx bridge`)
         ┌────▼───────────────────────────▼────┐
         │             vctx-server             │   the assembler + heartbeat
@@ -128,6 +133,7 @@ domain rules can be tested with no server, no database, no network.
 | `vctx-git` | no | The **archive and the human front door**. Maintains a bare git repo per workspace: applied database changes become commits (one per change, author + `Change-Id` trailer); commits humans push are admitted back as changes through the ordinary review pipeline. | Git is a whole subsystem (plumbing commands, tree building, rename detection, ref compare-and-swap). Keeping it behind a `sync()` call means the storage layer never shells out and humans can clone/push without ever seeing the database. |
 | `vctx-server` | **yes** (`vcontext`) | The **assembler**. Builds the object graph (DB pool, embedder, engines), serves REST, mounts MCP at `/mcp`, and runs the scheduler heartbeat that fires due syncs and git passes. | This is the composition root: the one crate allowed to know every other crate's name. Deployments that want only some parts still get clean seams. |
 | `vctx-cli` | **yes** (`vctx`) | The **human hands**. `init`, `ls/cat/put`, `search`, `changes`, `key grant`, `source`, `git sync`, plus `bridge` (lets stdio-only AI clients talk to the server). | It deliberately speaks *only* the public REST API — no privileged back door. Whatever the CLI can do, any integration can do; if the CLI can do it, the API is honest. |
+| `vctx-tui` | **yes** (`vctx-tui`) | The **human eyes**. A ratatui terminal workspace over the same public REST API: browse/search/review/people screens, `$EDITOR` roundtrip, `--check` for headless verification. | A UI must earn its own crate by holding no authority: state transitions (`on_key`/`apply`) are pure and unit-tested, I/O lives only in the event loop, and every permission decision stays the server's — exactly the CLI's honesty rule, rendered full-screen. |
 
 ### Following one write through the crates
 

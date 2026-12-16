@@ -395,9 +395,9 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M13): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
-M10 ✅ M11 ✅ M12 ✅ M13 ✅** — REST + CLI + MCP server (17 tools) + stdio
-bridge +
+**Done (POC + M14): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
+M10 ✅ M11 ✅ M12 ✅ M13 ✅ M14 ✅** — REST + CLI + MCP server (17 tools) +
+stdio bridge + TUI workspace +
 per-key
 ACLs + connectors (`fs`, `git`, `web`) with scheduler + skills + structure
 files + OIDC users/roles/groups + docs/CI. Live-verified matrix in README.
@@ -528,6 +528,24 @@ and a `docker compose` smoke run.
     sanitized to no-op, ACL containment under an aggressive variant; live:
     server with LLM pointed at a dead endpoint answers hybrid searches
     unexpanded in milliseconds)*
+15. **M14 terminal workspace** — see the whole repository work without a
+    browser: `vctx-tui`, a ratatui TUI over the **public REST API only**
+    (same honesty rule as the CLI: no privileged back door, no second
+    enforcement path — every gate is the server's). Four screens on one
+    surface: Browse (lazy tree, markdown reader, history, `$EDITOR`
+    roundtrip → PUT with optimistic concurrency, `N` new-file → POST),
+    Search (mode cycle, `expand` default/on/off, Enter opens the hit),
+    Review (status filters, per-edit SPACE marking feeding a real partial
+    `resolve`, accept/reject), People (members + groups). Architecture:
+    `App::on_key -> Option<Cmd>` + `App::apply(AppEvent)` are pure and
+    unit-tested; only `main` talks I/O; the editor suspend handover is
+    pause-flag guarded and repaints via same-size resize (never a DSR
+    cursor query — those race the handover). `--check` verifies server +
+    credentials headlessly.
+    *(done — 5 unit tests on tree flatten/markdown/resolve-plan; scripted
+    pty suite drives all ten flows live incl. the partial resolve landing
+    as `partiallyApplied` server-side, 16/16 editor roundtrips under
+    stress, clean quit with terminal restored; `--check` verified)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*

@@ -8,6 +8,7 @@ members = [
     "crates/vctx-connectors",
     "crates/vctx-git",
     "crates/vctx-agent",
+    "crates/vctx-tui",
     "crates/vctx-server",
     "crates/vctx-cli",
     "crates/vctx-tests",
