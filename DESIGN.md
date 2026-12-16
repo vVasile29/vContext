@@ -208,9 +208,13 @@ and human interchange, not the serving store.
 ### 6.2 Search modes (mirrors the reference product API)
 
 - `hybrid`: BM25 (`pg_search`) + cosine over `pgvector`, fused with **RRF**
-  (reciprocal rank fusion, k=60). Optional **query expansion**: one small
-  LLM call rewrites the query into 2–4 variants (off for regex, on by
-  default for hybrid, per-key toggle).
+  (reciprocal rank fusion, k=60). **Query expansion** (M13): one small
+  LLM call rewrites the query into 2–4 variants whose rankings are fused
+  with the original's (off for regex, on by default for hybrid when an LLM
+  is configured, per-request `expand:false` toggle). Augmentation-only by
+  construction: the original query always contributes, variants carry the
+  same ACL principal, and every LLM failure mode degrades to literal
+  search. *(per-key toggle remains open)*
 - `keyword`: BM25 only.
 - `vector`: embeddings only.
 - `regex`: RE2 pattern over passage text, no expansion, no relevance rank.
@@ -391,8 +395,9 @@ in the same workspace, community-owned (`vctx-conn-*`).
 
 ## 11. Build order (milestones) — status
 
-**Done (POC + M12): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
-M10 ✅ M11 ✅ M12 ✅** — REST + CLI + MCP server (17 tools) + stdio bridge +
+**Done (POC + M13): M0 ✅ M1 ✅ M2 ✅ M3 ✅ M4 ✅ M5 ✅ M6 ✅ M7 ✅ M8 ✅ M9 ✅
+M10 ✅ M11 ✅ M12 ✅ M13 ✅** — REST + CLI + MCP server (17 tools) + stdio
+bridge +
 per-key
 ACLs + connectors (`fs`, `git`, `web`) with scheduler + skills + structure
 files + OIDC users/roles/groups + docs/CI. Live-verified matrix in README.
@@ -503,6 +508,26 @@ and a `docker compose` smoke run.
     collapse to `applied`/`rejected`, plain accept/reject settle resolutions,
     decision-validation matrix, conflict rollback + conflicted-recovery
     resolve, `full` gate; live REST round-trip on a fresh DB)*
+14. **M13 LLM query expansion** — recall for hybrid search without making
+    the LLM load-bearing. `QueryExpander` trait in core (`NoExpander`
+    default: offline + deterministic); `vctx-agent` crate adds
+    `LlmExpander` for any OpenAI-compatible chat endpoint, hard-degrading
+    on every failure mode (unreachable, timeout, bad JSON, prose) to no
+    variants. The search layer always runs the **original** query and
+    RRF-fuses variant rankings on top — expansion can only augment, never
+    hide what the literal query found; variants are sanitized (echo/blank/
+    oversize dropped, case-insensitively deduped, capped at 3) and carry
+    the same ACL principal inside the same SQL filters, so a hostile or
+    misprompted expander cannot leak. Hybrid-only; keyword/vector/regex
+    stay reproducible and never call the expander. Env opt-in
+    (`VCTX_LLM_URL|KEY|MODEL`, timeout), per-request `expand:false`
+    (REST+MCP+CLI `--no-expand`); per-key toggle remains open.
+    *(done — core sanitize units, agent parse/degradation units incl. a
+    dead-endpoint test, 4-case integration suite: rank-shaping with a
+    scripted expander, off-paths byte-identical to literal, garbage
+    sanitized to no-op, ACL containment under an aggressive variant; live:
+    server with LLM pointed at a dead endpoint answers hybrid searches
+    unexpanded in milliseconds)*
 
 Post-POC decision record: an internal tool ("Amber") was evaluated as a
 replacement for git here and rejected — it is a value-granular *store*

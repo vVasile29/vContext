@@ -474,13 +474,27 @@ pub async fn search(
     let limit = req.limit.unwrap_or(10).min(50);
     let results = match target {
         "passages" => services(&state)
-            .search(&principal, mode, &req.query, req.scope.as_deref(), limit)
+            .search_opts(
+                &principal,
+                mode,
+                &req.query,
+                req.scope.as_deref(),
+                limit,
+                req.expand,
+            )
             .await?
             .into_iter()
             .map(|h| serde_json::to_value(h).unwrap_or(serde_json::Value::Null))
             .collect(),
         "files" => services(&state)
-            .search_files(&principal, mode, &req.query, req.scope.as_deref(), limit)
+            .search_files_opts(
+                &principal,
+                mode,
+                &req.query,
+                req.scope.as_deref(),
+                limit,
+                req.expand,
+            )
             .await?
             .into_iter()
             .map(|h| serde_json::to_value(h).unwrap_or(serde_json::Value::Null))

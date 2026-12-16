@@ -27,6 +27,7 @@ use crate::search::{self, SearchRequest};
 use crate::sources;
 use crate::users;
 use vctx_core::embed::Embedder;
+use vctx_core::expand::{NoExpander, QueryExpander};
 use vctx_core::skill::{self, SkillMeta};
 
 /// Input edit as supplied by clients (paths address targets; ids optional).
@@ -44,11 +45,23 @@ pub struct EditInput {
 pub struct Services {
     db: Db,
     embedder: Arc<dyn Embedder>,
+    expander: Arc<dyn QueryExpander>,
 }
 
 impl Services {
     pub fn new(db: Db, embedder: Arc<dyn Embedder>) -> Self {
-        Self { db, embedder }
+        Self {
+            db,
+            embedder,
+            expander: Arc::new(NoExpander),
+        }
+    }
+
+    /// Opt in to LLM query expansion (hybrid search only). Without this —
+    /// the default — search is fully offline and deterministic.
+    pub fn with_expander(mut self, expander: Arc<dyn QueryExpander>) -> Self {
+        self.expander = expander;
+        self
     }
 
     pub fn embedder(&self) -> &dyn Embedder {
@@ -1324,13 +1337,28 @@ impl Services {
         scope: Option<&str>,
         limit: usize,
     ) -> vctx_core::Result<Vec<SearchHit>> {
+        self.search_opts(p, mode, query, scope, limit, None).await
+    }
+
+    /// Search with the expansion override (`None` = on when an expander is
+    /// configured; hybrid mode only, never for keyword/vector/regex).
+    pub async fn search_opts(
+        &self,
+        p: &Principal,
+        mode: SearchMode,
+        query: &str,
+        scope: Option<&str>,
+        limit: usize,
+        expand: Option<bool>,
+    ) -> vctx_core::Result<Vec<SearchHit>> {
         let req = SearchRequest {
             mode,
             query,
             scope,
             limit,
+            expand,
         };
-        search::search(&self.db, p, &req, self.embedder()).await
+        search::search(&self.db, p, &req, self.embedder(), self.expander.as_ref()).await
     }
 
     /// `files`-target search: distinct files ranked by their best passage,
@@ -1344,8 +1372,23 @@ impl Services {
         scope: Option<&str>,
         limit: usize,
     ) -> vctx_core::Result<Vec<FileHit>> {
+        self.search_files_opts(p, mode, query, scope, limit, None)
+            .await
+    }
+
+    /// [`search_files`] with the expansion override (see [`search_opts`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_files_opts(
+        &self,
+        p: &Principal,
+        mode: SearchMode,
+        query: &str,
+        scope: Option<&str>,
+        limit: usize,
+        expand: Option<bool>,
+    ) -> vctx_core::Result<Vec<FileHit>> {
         let hits = self
-            .search(p, mode, query, scope, (limit * 5).clamp(50, 200))
+            .search_opts(p, mode, query, scope, (limit * 5).clamp(50, 200), expand)
             .await?;
         let mut order: Vec<Id> = Vec::new();
         let mut best: std::collections::HashMap<Id, f64> = std::collections::HashMap::new();

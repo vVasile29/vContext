@@ -26,3 +26,4 @@ vctx-mcp.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 axum.workspace = true
+async-trait.workspace = true

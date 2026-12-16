@@ -70,6 +70,10 @@ pub struct SearchReq {
     /// full live content, ranked by best passage.
     #[serde(default)]
     pub target: Option<String>,
+    /// Hybrid-only query expansion (needs an LLM configured server-side).
+    /// Omit = server default (on when configured); `false` forces off.
+    #[serde(default)]
+    pub expand: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

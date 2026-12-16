@@ -7,6 +7,7 @@ members = [
     "crates/vctx-mcp",
     "crates/vctx-connectors",
     "crates/vctx-git",
+    "crates/vctx-agent",
     "crates/vctx-server",
     "crates/vctx-cli",
     "crates/vctx-tests",
@@ -69,6 +70,7 @@ vctx-embed = { path = "crates/vctx-embed" }
 vctx-mcp = { path = "crates/vctx-mcp" }
 vctx-connectors = { path = "crates/vctx-connectors" }
 vctx-git = { path = "crates/vctx-git" }
+vctx-agent = { path = "crates/vctx-agent" }
 vctx-server = { path = "crates/vctx-server" }
 
 [profile.release]

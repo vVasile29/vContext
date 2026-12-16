@@ -18,6 +18,7 @@ vctx-embed.workspace = true
 vctx-mcp.workspace = true
 vctx-connectors.workspace = true
 vctx-git.workspace = true
+vctx-agent.workspace = true
 rmcp = { version = "3", default-features = false, features = [
     "server",
     "macros",

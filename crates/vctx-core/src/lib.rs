@@ -8,6 +8,7 @@ pub mod chunk;
 pub mod connect;
 pub mod embed;
 pub mod error;
+pub mod expand;
 pub mod ids;
 pub mod merge;
 pub mod model;

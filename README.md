@@ -51,7 +51,7 @@ requirement — lives in [`docs/API.md`](docs/API.md).
 | Append-only content versions + history | ✅ |
 | Changes: propose / accept / reject / **partial resolve** (per-edit `pending|applied|rejected`), protected folders park writes | ✅ |
 | Stale writes three-way merged; conflicts → 409 + marked text + `conflicted` change, live never touched | ✅ |
-| Hybrid search (FTS + pgvector, RRF fusion), keyword, vector, regex | ✅ |
+| Hybrid search (FTS + pgvector, RRF fusion), keyword, vector, regex; optional LLM query expansion (opt-in, degrades to literal) | ✅ |
 | Markdown-aware chunking (heading trails, fences never split) | ✅ |
 | **Real semantic search** — fastembed (in-process ONNX) provider: e5/BGE-M3/BGE families via `VCTX_EMBEDDER`, multilingual queries work | ✅ |
 | Embedding generations — model swap auto-retires the old generation (no mixed vectors ever); `vctx reindex` rebuilds, ledger keeps provenance | ✅ live-verified: e5-small → bge-small swap + reindex |

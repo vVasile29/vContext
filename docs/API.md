@@ -98,12 +98,16 @@ resolution: pending|applied|rejected`), **SearchHit**
 
 `POST /v1/search` — `{mode?: "hybrid"(default)|"keyword"|"vector"|"regex",
 query, scope?: folder-path prefix, limit? (≤50), target?:
-"passages"(default)|"files"}` →
+"passages"(default)|"files", expand?: bool}`, →
 `{mode, target, query, results: [SearchHit | FileHit]}`.
 `target: "files"` returns **distinct files** ranked by their best passage,
 each carrying its full live `content` — the "give me the documents" shape
-agents prefer over stitching passages together. ACL-filtered inside the SQL;
-every query lands in the retrieval log.
+agents prefer over stitching passages together. `expand` is **hybrid-only**:
+when an LLM is configured (`VCTX_LLM_*`) the query is rewritten into 2–4
+variants whose rankings are RRF-fused with the original's — augmentation
+only, never replacement; `false` forces the literal query, and the flag is
+ignored by keyword/vector/regex. ACL-filtered inside the SQL (variants
+carry the same principal); every query lands in the retrieval log.
 
 ## Keys & ACLs
 

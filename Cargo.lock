@@ -5373,6 +5373,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
+name = "vctx-agent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "vctx-core",
+]
+
+[[package]]
 name = "vctx-cli"
 version = "0.1.0"
 dependencies = [
@@ -5412,6 +5425,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "uuid",
 ]
 
@@ -5489,6 +5503,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vctx-agent",
  "vctx-connectors",
  "vctx-core",
  "vctx-db",
@@ -5501,6 +5516,7 @@ dependencies = [
 name = "vctx-tests"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "serde_json",
  "sqlx",

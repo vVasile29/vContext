@@ -80,16 +80,44 @@ async fn main() -> anyhow::Result<()> {
     if let Some(o) = &oidc {
         tracing::info!(issuer = %o.issuer_summary(), "OIDC enabled — user tokens accepted");
     }
+    // Optional LLM query expansion for hybrid search. Off unless ALL of
+    // VCTX_LLM_URL (chat-completions endpoint), VCTX_LLM_KEY and
+    // VCTX_LLM_MODEL are set — a deployment without an LLM stays fully
+    // offline and deterministic, and even with one configured the search
+    // path degrades to no-expansion on any LLM failure.
+    let expander: Arc<dyn vctx_core::expand::QueryExpander> = match (
+        std::env::var("VCTX_LLM_URL"),
+        std::env::var("VCTX_LLM_KEY"),
+        std::env::var("VCTX_LLM_MODEL"),
+    ) {
+        (Ok(url), Ok(key), Ok(model)) => {
+            let timeout_ms: u64 = std::env::var("VCTX_LLM_TIMEOUT_MS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(2500);
+            tracing::info!(
+                model = %model,
+                timeout_ms,
+                "query expansion enabled — hybrid searches get 2–4 query variants"
+            );
+            Arc::new(vctx_agent::LlmExpander::new(
+                url,
+                key,
+                model,
+                std::time::Duration::from_millis(timeout_ms),
+            ))
+        }
+        _ => Arc::new(vctx_core::expand::NoExpander),
+    };
+    let new_services =
+        || Services::new(db.clone(), embedder.clone()).with_expander(expander.clone());
     let state = Arc::new(AppState {
-        engine: sync::SyncEngine::new(
-            Services::new(db.clone(), embedder.clone()),
-            vctx_connectors::Registry::builtin(),
-        ),
+        engine: sync::SyncEngine::new(new_services(), vctx_connectors::Registry::builtin()),
         git: vctx_git::GitEngine::new(
-            Services::new(db.clone(), embedder.clone()),
+            new_services(),
             std::env::var("VCTX_DATA").unwrap_or_else(|_| "data".into()),
         ),
-        services: Services::new(db, embedder),
+        services: new_services(),
         oidc,
     });
 

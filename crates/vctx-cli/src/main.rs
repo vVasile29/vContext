@@ -83,6 +83,9 @@ enum Cmd {
         scope: Option<String>,
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Skip LLM query expansion (hybrid): search the literal query only
+        #[arg(long)]
+        no_expand: bool,
     },
     /// Manage changes
     Changes {
@@ -669,10 +672,14 @@ async fn main() -> Result<()> {
             mode,
             scope,
             limit,
+            no_expand,
         } => {
             let mut body = json!({ "mode": mode, "query": query, "limit": limit });
             if let Some(s) = scope {
                 body["scope"] = json!(s);
+            }
+            if no_expand {
+                body["expand"] = json!(false);
             }
             let v = api
                 .call(reqwest::Method::POST, "/v1/search", Some(body))

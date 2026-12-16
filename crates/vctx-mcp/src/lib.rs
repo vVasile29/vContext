@@ -75,6 +75,9 @@ pub struct SearchParams {
     pub scope: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Hybrid-only expansion override; false forces the literal query.
+    #[serde(default)]
+    pub expand: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -351,6 +354,7 @@ impl VctxMcp {
             mode,
             scope,
             limit,
+            expand,
         }): Parameters<SearchParams>,
     ) -> Result<String, ErrorData> {
         let mode = match mode.as_deref().unwrap_or("hybrid") {
@@ -361,12 +365,13 @@ impl VctxMcp {
         };
         match self
             .services
-            .search(
+            .search_opts(
                 &self.principal,
                 mode,
                 &query,
                 scope.as_deref(),
                 limit.unwrap_or(10).min(50),
+                expand,
             )
             .await
         {

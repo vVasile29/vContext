@@ -15,6 +15,7 @@ use crate::err::e;
 use crate::index::active_generation;
 use crate::pool::Db;
 use vctx_core::embed::Embedder;
+use vctx_core::expand::{sanitize_variant, QueryExpander, MAX_VARIANTS};
 
 /// Reciprocal-rank-fusion constant; 60 is the standard IR choice and the
 /// one the reference product-style APIs behave well with.
@@ -26,6 +27,9 @@ pub struct SearchRequest<'a> {
     /// Optional subtree restriction (path prefix), empty = whole workspace.
     pub scope: Option<&'a str>,
     pub limit: usize,
+    /// Hybrid-only query expansion override: `None` = on when an expander
+    /// is configured, `Some(false)` off, `Some(true)` explicit on.
+    pub expand: Option<bool>,
 }
 
 pub async fn search(
@@ -33,6 +37,7 @@ pub async fn search(
     principal: &Principal,
     req: &SearchRequest<'_>,
     embedder: &dyn Embedder,
+    expander: &dyn QueryExpander,
 ) -> vctx_core::Result<Vec<SearchHit>> {
     let started = Instant::now();
     let fetch_limit = (req.limit * 2).max(20) as i64;
@@ -56,9 +61,33 @@ pub async fn search(
         SearchMode::Vector => vector(db, principal, req, embedder, fetch_limit, full).await?,
         SearchMode::Regex => regex(db, principal, req, full).await?,
         SearchMode::Hybrid => {
-            let kw = keyword(db, principal, req, fetch_limit, full).await?;
-            let vec = vector(db, principal, req, embedder, fetch_limit, full).await?;
-            fuse_rrf(&kw, &vec, req.limit)
+            let base = hybrid_pass(db, principal, req, embedder, fetch_limit, full).await?;
+            // Expansion augments the ranking; the original query always
+            // contributes, so a bad expansion adds noise but never hides
+            // what the original already found.
+            if req.expand == Some(false) {
+                base
+            } else {
+                let variants = variants_for(expander, req.query).await;
+                if variants.is_empty() {
+                    base
+                } else {
+                    let mut lists = vec![base];
+                    for v in &variants {
+                        let vreq = SearchRequest {
+                            mode: req.mode,
+                            query: v,
+                            scope: req.scope,
+                            limit: req.limit,
+                            expand: Some(false), // variants never re-expand
+                        };
+                        lists.push(
+                            hybrid_pass(db, principal, &vreq, embedder, fetch_limit, full).await?,
+                        );
+                    }
+                    fuse_lists(&lists, req.limit)
+                }
+            }
         }
     };
 
@@ -263,8 +292,44 @@ async fn regex(
     Ok(rows.into_iter().map(HitRow::into_hit).collect())
 }
 
+/// One hybrid pass for a single query string: BM25 + cosine, RRF-fused.
+async fn hybrid_pass(
+    db: &Db,
+    principal: &Principal,
+    req: &SearchRequest<'_>,
+    embedder: &dyn Embedder,
+    fetch_limit: i64,
+    full: bool,
+) -> vctx_core::Result<Vec<SearchHit>> {
+    let kw = keyword(db, principal, req, fetch_limit, full).await?;
+    let vec = vector(db, principal, req, embedder, fetch_limit, full).await?;
+    Ok(fuse_rrf(&kw, &vec, req.limit))
+}
+
+/// Expander output → usable variants: sanitized, deduped (case-insensitive),
+/// capped at [`MAX_VARIANTS`]. Any expander weirdness yields no expansion.
+async fn variants_for(expander: &dyn QueryExpander, original: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in expander.expand(original).await {
+        if let Some(v) = sanitize_variant(&raw, original) {
+            if !out.iter().any(|x| x.eq_ignore_ascii_case(&v)) {
+                out.push(v);
+            }
+        }
+        if out.len() >= MAX_VARIANTS {
+            break;
+        }
+    }
+    out
+}
+
 /// Reciprocal rank fusion: `score(d) = Σ_lists 1/(k + rank)`.
 fn fuse_rrf(keyword: &[SearchHit], vector: &[SearchHit], limit: usize) -> Vec<SearchHit> {
+    fuse_lists(&[keyword.to_vec(), vector.to_vec()], limit)
+}
+
+/// Multi-list RRF: original + expanded-query rankings collapse into one.
+fn fuse_lists(lists: &[Vec<SearchHit>], limit: usize) -> Vec<SearchHit> {
     use std::collections::HashMap;
 
     // Key by (file, heading, prefix of text) — passage ids are not carried
@@ -278,17 +343,13 @@ fn fuse_rrf(keyword: &[SearchHit], vector: &[SearchHit], limit: usize) -> Vec<Se
     }
 
     let mut fused: HashMap<(Id, String, String), (SearchHit, f64)> = HashMap::new();
-    for (rank, hit) in keyword.iter().enumerate() {
-        fused
-            .entry(key(hit))
-            .or_insert_with(|| (hit.clone(), 0.0))
-            .1 += 1.0 / (RRF_K + rank as f64 + 1.0);
-    }
-    for (rank, hit) in vector.iter().enumerate() {
-        fused
-            .entry(key(hit))
-            .or_insert_with(|| (hit.clone(), 0.0))
-            .1 += 1.0 / (RRF_K + rank as f64 + 1.0);
+    for list in lists {
+        for (rank, hit) in list.iter().enumerate() {
+            fused
+                .entry(key(hit))
+                .or_insert_with(|| (hit.clone(), 0.0))
+                .1 += 1.0 / (RRF_K + rank as f64 + 1.0);
+        }
     }
 
     let mut scored: Vec<(SearchHit, f64)> = fused.into_values().collect();
