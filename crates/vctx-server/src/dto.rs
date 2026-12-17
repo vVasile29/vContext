@@ -37,13 +37,17 @@ pub struct UpdateFileReq {
 }
 
 #[derive(Debug, Deserialize)]
+// The documented REST contract (docs/API.md) is camelCase like every other
+// payload; the snake_case aliases keep earlier senders working.
+#[serde(rename_all = "camelCase")]
 pub struct EditReq {
     /// "create" | "replace" | "delete"
     pub kind: String,
+    #[serde(alias = "target_path")]
     pub target_path: String,
-    #[serde(default)]
+    #[serde(default, alias = "node_id")]
     pub node_id: Option<Uuid>,
-    #[serde(default)]
+    #[serde(default, alias = "base_version")]
     pub base_version: Option<i32>,
     #[serde(default)]
     pub body: Option<String>,
