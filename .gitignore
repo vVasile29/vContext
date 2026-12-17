@@ -1,5 +1,7 @@
 /target
 /data
 .env
+.env.*
+!*.example
 *.log
 .fastembed_cache/

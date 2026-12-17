@@ -1,0 +1,79 @@
+# Self-hosted git: repo hosting + container registry + Actions runner.
+# Start after edge.yml (needs the `edge` network; Caddy terminates TLS).
+# Env: GITEA_DB_PASSWORD, GITEA_URL, GITEA_RUNNER_TOKEN — see .env.edge.example.
+name: gitea
+
+services:
+  gitea-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gitea
+      POSTGRES_PASSWORD: ${GITEA_DB_PASSWORD:?set in deploy/.env}
+      POSTGRES_DB: gitea
+    volumes:
+      - gitea_dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gitea -d gitea"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  gitea:
+    image: gitea/gitea:1.24
+    restart: unless-stopped
+    depends_on:
+      gitea-db:
+        condition: service_healthy
+    environment:
+      USER_UID: 1000
+      USER_GID: 1000
+      GITEA__database__DB_TYPE: postgres
+      GITEA__database__HOST: gitea-db:5432
+      GITEA__database__NAME: gitea
+      GITEA__database__USER: gitea
+      GITEA__database__PASSWD: ${GITEA_DB_PASSWORD}
+      GITEA__server__ROOT_URL: ${GITEA_URL:?set in deploy/.env}
+      # host port 22 stays with sshd; git-over-ssh rides 2222
+      GITEA__server__SSH_LISTEN_PORT: "22"
+      GITEA__server__SSH_PORT: "2222"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      # Container registry: push to {ROOT_URL host}/<owner>/<image>:<tag>.
+      # No separate domain or port — it is the same HTTPS origin.
+      GITEA__registry__ENABLED: "true"
+      # Actions: workflows live in .gitea/workflows/ (GitHub syntax).
+      GITEA__actions__ENABLED: "true"
+    ports:
+      - "2222:22"
+    volumes:
+      - gitea_data:/data
+    networks:
+      - edge
+
+  # Actions runner: executes jobs as containers through the host's docker.
+  # Create the registration token in Gitea: Admin → Actions → Runners.
+  runner:
+    image: gitea/act_runner:latest
+    restart: unless-stopped
+    depends_on:
+      - gitea
+    environment:
+      GITEA_INSTANCE_URL: ${GITEA_URL}
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_RUNNER_TOKEN:-}
+      GITEA_RUNNER_NAME: vps-runner
+      GITEA_RUNNER_LABELS: >-
+        ubuntu-latest:docker://gitea/runner-images:ubuntu-latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner_data:/data
+    networks:
+      - edge
+
+volumes:
+  gitea_dbdata:
+  gitea_data:
+  runner_data:
+
+networks:
+  edge:
+    external: true

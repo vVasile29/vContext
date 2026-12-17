@@ -1,0 +1,36 @@
+# The shared edge: TLS + automatic image upgrades. Start this FIRST.
+name: edge
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+
+  watchtower:
+    image: containrrr/watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      # Account + access token (or repo Actions token) for the private
+      # Gitea container registry. Watchtower keys these per registry host.
+      REPO_USER: ${REGISTRY_USER:-}
+      REPO_PASS: ${REGISTRY_TOKEN:-}
+    command: --label-enable --cleanup --interval 300
+    networks: [edge]
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    name: edge

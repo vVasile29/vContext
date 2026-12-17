@@ -1,0 +1,14 @@
+# One A record per name pointing at this server. Adjust hostnames to taste.
+
+vault.vasile.digital {
+	reverse_proxy vctx-private:8080
+}
+
+context.tipfela.de {
+	reverse_proxy vctx-tipfela:8080
+}
+
+# Gitea: git web + clone over https + container registry, one origin.
+git.tipfela.de {
+	reverse_proxy gitea:3000
+}

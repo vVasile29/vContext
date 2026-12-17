@@ -1,0 +1,31 @@
+name: release
+
+on:
+  push:
+    branches: [master]
+
+# Gitea Actions speaks GitHub Actions syntax. No third-party actions beyond
+# checkout; login/build/push are plain docker CLI, so nothing depends on
+# GitHub-hosted registries or action marketplaces.
+# REGISTRY must match the host of GITEA__server__ROOT_URL (see deploy/gitea.yml).
+env:
+  REGISTRY: git.tipfela.de
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and push
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}
+          # Auto-injected Actions token; scoped to this repo, and Gitea
+          # accepts it as a password for the container registry.
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          echo "$TOKEN" | docker login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"

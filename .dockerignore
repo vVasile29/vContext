@@ -1,0 +1,8 @@
+target/
+data/
+.fastembed_cache/
+.git/
+.env*
+*.log
+docs/
+fastembed-cache/

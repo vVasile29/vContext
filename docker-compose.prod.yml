@@ -1,0 +1,55 @@
+# One vault. Run it twice with different env files:
+#   docker compose -f docker-compose.prod.yml --env-file deploy/.env.private   up -d
+#   docker compose -f docker-compose.prod.yml --env-file deploy/.env.tipfela   up -d
+# Requires the shared `edge` network (created by deploy/edge.yml).
+name: ${VAULT_PROJECT:?set in the env file}
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vctx
+      POSTGRES_PASSWORD: ${VAULT_DB_PASSWORD:?set in the env file}
+      POSTGRES_DB: vcontext
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vctx -d vcontext"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  vcontext:
+    # Registry + image name, e.g. git.tipfela.de/<owner>/vcontext
+    image: ${VCTX_IMAGE:?set in the env file}:${VCTX_TAG:-latest}
+    container_name: ${VAULT_CONTAINER:?set in the env file}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      VCTX_DB_URL: postgres://vctx:${VAULT_DB_PASSWORD}@db:5432/vcontext
+      VCTX_EMBEDDER: ${VCTX_EMBEDDER:-bge-small}
+      VCTX_OIDC_ISSUER: ${VCTX_OIDC_ISSUER:-}
+      VCTX_OIDC_CLIENT_ID: ${VCTX_OIDC_CLIENT_ID:-}
+      VCTX_OIDC_GROUPS_CLAIM: ${VCTX_OIDC_GROUPS_CLAIM:-groups}
+      # Optional LLM query expansion — leave unset and search stays literal.
+      VCTX_LLM_URL: ${VCTX_LLM_URL:-}
+      VCTX_LLM_KEY: ${VCTX_LLM_KEY:-}
+      VCTX_LLM_MODEL: ${VCTX_LLM_MODEL:-}
+    volumes:
+      - vaultdata:/data
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+    networks:
+      - default
+      - edge
+
+volumes:
+  dbdata:
+  vaultdata:
+
+networks:
+  edge:
+    external: true
