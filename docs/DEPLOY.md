@@ -1,5 +1,10 @@
 # Self-hosting vContext (two vaults)
 
+> The hosting target is an open decision — see [PLAN.md](PLAN.md). This
+> runbook describes the plain-VPS shape; the NPM/k3s shapes reuse the same
+> kit with a different front door.
+
+
 One VPS runs **everything**: your git host, container registry, CI, TLS, and
 **two isolated vaults** — each with its own Postgres, its own keys, its own
 domain. No GitHub, no third-party registry: `git push` to your own Gitea
