@@ -9,5 +9,10 @@ rust-version.workspace = true
 
 [dependencies]
 vctx-core.workspace = true
-fastembed = "7"
+fastembed = { version = "7", default-features = false, features = [
+    "onnx",
+    "ort-download-binaries-rustls-tls",
+    "hf-hub-rustls-tls",
+    "onig",
+] }
 thiserror.workspace = true
