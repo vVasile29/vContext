@@ -1,0 +1,18 @@
+[package]
+name = "vctx-git"
+description = "vContext git interchange: commit applied changes to a bare repo and admit pushed commits back as changes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vctx-core.workspace = true
+vctx-db.workspace = true
+chrono.workspace = true
+serde.workspace = true
+sha1.workspace = true
+hex.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "vctx-agent"
+description = "LLM plumbing for vContext: OpenAI-compatible query expansion with hard degradation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vctx-core.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

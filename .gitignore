@@ -1,0 +1,5 @@
+/target
+/data
+.env
+*.log
+.fastembed_cache/
