@@ -580,13 +580,13 @@ impl Services {
             // Reading a folder you cannot see is a NotFound.
             self.require(p, pid, Level::Read, "folder").await?;
         }
-        let full = self.baseline(p).await? == Level::Full;
+        let read_all = self.baseline(p).await? >= Level::Read;
         nodes::list_children(
             self.db.pool(),
             p.workspace_id,
             p.kind.as_str(),
             p.key_id,
-            full,
+            read_all,
             parent,
         )
         .await
@@ -604,13 +604,13 @@ impl Services {
         if let Some(pid) = parent {
             self.require(p, pid, Level::Read, "folder").await?;
         }
-        let full = self.baseline(p).await? == Level::Full;
+        let read_all = self.baseline(p).await? >= Level::Read;
         let rows = nodes::list_children_page(
             self.db.pool(),
             p.workspace_id,
             p.kind.as_str(),
             p.key_id,
-            full,
+            read_all,
             parent,
             after.as_ref(),
             limit + 1,

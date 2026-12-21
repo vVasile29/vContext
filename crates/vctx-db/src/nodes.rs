@@ -100,20 +100,20 @@ where
 }
 
 /// Direct children of `parent` (nil parent = workspace root), folders first.
-/// Keys with a restricted baseline only see children inside their granted
-/// subtrees (`full` = baseline is Full, skip the filter entirely).
+/// Principals with a none baseline only see children inside their granted
+/// subtrees (`read_all` = baseline is at least Read, skip the filter).
 pub async fn list_children<'e, E>(
     exec: E,
     ws: Id,
     ptype: &str,
     key: Id,
-    full: bool,
+    read_all: bool,
     parent: Option<Id>,
 ) -> vctx_core::Result<Vec<Node>>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let sql = if full {
+    let sql = if read_all {
         format!(
             "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
             WHERE n.parent_id IS NOT DISTINCT FROM $2 ORDER BY n.kind, lower(n.name)"
@@ -127,8 +127,8 @@ where
         )
     };
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
-    if !full {
-        q = q.bind(ptype).bind(key).bind(full);
+    if !read_all {
+        q = q.bind(ptype).bind(key).bind(read_all);
     }
     let rows = q.bind(parent).fetch_all(exec).await.map_err(e)?;
     Ok(rows.into_iter().map(|r| r.into_node(ws)).collect())
@@ -143,7 +143,7 @@ pub async fn list_children_page<'e, E>(
     ws: Id,
     ptype: &str,
     key: Id,
-    full: bool,
+    read_all: bool,
     parent: Option<Id>,
     after: Option<&vctx_core::page::NodeCursor>,
     limit: i64,
@@ -152,9 +152,9 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     // Placeholder layout (positions shift once `after` appends):
-    //   full:   $1 ws        $2 parent         [$3..$5 after]  $6/$N limit
-    //   !full:  $1 ws $2 ptype $3 key $4 full $5 parent [$6..$8 after] $9/$N limit
-    let base = if full {
+    //   read_all:  $1 ws $2 parent [$3..$5 after] $6/$N limit
+    //   !read_all: $1 ws $2 ptype $3 key $4 read_all $5 parent [$6..$8 after] $9/$N limit
+    let base = if read_all {
         format!(
             "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
              WHERE n.parent_id IS NOT DISTINCT FROM $2"
@@ -167,7 +167,7 @@ where
             crate::acl::READABLE_PRED
         )
     };
-    let key_at = if full { 3 } else { 6 };
+    let key_at = if read_all { 3 } else { 6 };
     let sql = format!(
         "{base}{} ORDER BY n.kind, lower(n.name), n.id LIMIT ${}",
         after
@@ -180,8 +180,8 @@ where
         key_at + if after.is_some() { 3 } else { 0 },
     );
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
-    if !full {
-        q = q.bind(ptype).bind(key).bind(full);
+    if !read_all {
+        q = q.bind(ptype).bind(key).bind(read_all);
     }
     q = q.bind(parent);
     if let Some(c) = after {

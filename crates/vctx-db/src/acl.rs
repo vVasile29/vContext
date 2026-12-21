@@ -273,8 +273,8 @@ pub const READABLE_CTES: &str = ", granted AS ( \
     SELECT c.id FROM node c JOIN readable r ON c.parent_id = r.id WHERE c.deleted_at IS NULL \
   )";
 
-/// Predicate for `node n`: full-baseline principals see everything, others
-/// only the readable subtree. Param `$4` is the `$full` boolean.
+/// Predicate for `node n`: principals with a baseline of at least Read see
+/// everything, others only the readable subtree. Param `$4` is `$read_all`.
 pub const READABLE_PRED: &str = "($4::bool OR n.id IN (SELECT id FROM readable))";
 
 /// Guard helper: enforce `min` on a node given the fetched node — missing
