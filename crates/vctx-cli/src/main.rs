@@ -1,6 +1,7 @@
 //! vctx — the vContext CLI. One binary, REST client to any vContext server.
 //!
-//! Config: `--server` / `--key` flags or `VCTX_SERVER` / `VCTX_KEY` env.
+//! Config: `vcontext/config.json` under the user's configuration directory,
+//! with flags and environment variables for overrides.
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
@@ -17,13 +18,8 @@ use uuid::Uuid;
 )]
 struct Cli {
     /// Server base URL, e.g. http://localhost:8080
-    #[arg(
-        long,
-        env = "VCTX_SERVER",
-        default_value = "http://localhost:8080",
-        global = true
-    )]
-    server: String,
+    #[arg(long, env = "VCTX_SERVER", global = true)]
+    server: Option<String>,
     /// API key (vctx_live_...) or OIDC user token (a JWT)
     #[arg(long, env = "VCTX_KEY", global = true)]
     key: Option<String>,
@@ -520,7 +516,8 @@ fn print_tree(v: &Value) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let api = Api::new(&cli.server, cli.key.clone(), cli.workspace.clone());
+    let connection = vctx_client_config::Connection::load(cli.server, cli.key, cli.workspace)?;
+    let api = Api::new(&connection.server, connection.key, connection.workspace);
 
     match cli.cmd {
         Cmd::Init {
@@ -1260,7 +1257,7 @@ async fn bridge(api: &Api) -> Result<()> {
     let key = api
         .key
         .clone()
-        .context("bridge requires --key / VCTX_KEY")?;
+        .context("bridge requires a key file in vContext config, --key, or VCTX_KEY")?;
     let url = format!("{}/mcp", api.base);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();

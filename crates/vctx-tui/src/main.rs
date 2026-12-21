@@ -31,8 +31,8 @@ use client::Client;
 #[command(name = "vctx-tui", about = "vContext terminal workspace")]
 struct Args {
     /// vContext server base URL.
-    #[arg(long, env = "VCTX_SERVER", default_value = "http://localhost:8080")]
-    server: String,
+    #[arg(long, env = "VCTX_SERVER")]
+    server: Option<String>,
     /// API key (vctx_…).
     #[arg(long, env = "VCTX_KEY")]
     key: Option<String>,
@@ -47,16 +47,17 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    let base = args.server.trim_end_matches('/').to_string();
+    let connection = vctx_client_config::Connection::load(args.server, args.key, args.workspace)?;
+    let base = connection.server.trim_end_matches('/').to_string();
 
     if args.check {
-        return check(&base, args.key.as_deref(), args.workspace).await;
+        return check(&base, connection.key.as_deref(), connection.workspace).await;
     }
-    let key = args.key.clone().unwrap_or_default();
+    let key = connection.key.unwrap_or_default();
     if key.is_empty() {
-        return Err("no API key: pass --key or set VCTX_KEY".into());
+        return Err("no API key: configure a key file, pass --key, or set VCTX_KEY".into());
     }
-    let client = Client::new(base.clone(), key, args.workspace);
+    let client = Client::new(base.clone(), key, connection.workspace);
     let mut app = App::new(base);
 
     // Panic-safe terminal: always hand the shell back usable.
@@ -154,7 +155,7 @@ async fn check(
         Err(e) => return Err(format!("cannot reach {base}: {e}").into()),
     }
     let Some(key) = key.filter(|k| !k.is_empty()) else {
-        println!("key      MISSING (--key / VCTX_KEY)");
+        println!("key      MISSING (vContext config / --key / VCTX_KEY)");
         return Err("no API key".into());
     };
     let client = Client::new(base.to_string(), key.to_string(), workspace);
