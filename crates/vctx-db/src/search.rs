@@ -42,26 +42,25 @@ pub async fn search(
     let started = Instant::now();
     let fetch_limit = (req.limit * 2).max(20) as i64;
 
-    // Full-baseline keys skip the readable-subtree filter entirely.
-    // (Visibility filtering is defined for api-key principals; sources do
-    // not authenticate to the query surface.)
-    let full = {
+    // A readable workspace baseline permits discovery everywhere. Resolve
+    // the actual principal kind so users retain role and group restrictions.
+    let read_all = {
         let mut conn = db.pool().acquire().await.map_err(e)?;
         crate::acl::baseline(
             &mut conn,
             principal.workspace_id,
-            vctx_core::PrincipalKind::ApiKey.as_str(),
+            principal.kind.as_str(),
             principal.key_id,
         )
         .await?
-    } == vctx_core::Level::Full;
+    } >= vctx_core::Level::Read;
 
     let hits = match req.mode {
-        SearchMode::Keyword => keyword(db, principal, req, fetch_limit, full).await?,
-        SearchMode::Vector => vector(db, principal, req, embedder, fetch_limit, full).await?,
-        SearchMode::Regex => regex(db, principal, req, full).await?,
+        SearchMode::Keyword => keyword(db, principal, req, fetch_limit, read_all).await?,
+        SearchMode::Vector => vector(db, principal, req, embedder, fetch_limit, read_all).await?,
+        SearchMode::Regex => regex(db, principal, req, read_all).await?,
         SearchMode::Hybrid => {
-            let base = hybrid_pass(db, principal, req, embedder, fetch_limit, full).await?;
+            let base = hybrid_pass(db, principal, req, embedder, fetch_limit, read_all).await?;
             // Expansion augments the ranking; the original query always
             // contributes, so a bad expansion adds noise but never hides
             // what the original already found.
@@ -82,7 +81,8 @@ pub async fn search(
                             expand: Some(false), // variants never re-expand
                         };
                         lists.push(
-                            hybrid_pass(db, principal, &vreq, embedder, fetch_limit, full).await?,
+                            hybrid_pass(db, principal, &vreq, embedder, fetch_limit, read_all)
+                                .await?,
                         );
                     }
                     fuse_lists(&lists, req.limit)
@@ -150,9 +150,9 @@ impl HitRow {
 
 /// ACL SQL pieces per restriction state: extra CTEs, a predicate, and the
 /// first free placeholder (restricted principals consume `$2` ptype /
-/// `$3` id / `$4` full).
-fn acl_pieces(full: bool) -> (String, String, u8) {
-    if full {
+/// `$3` id / `$4` read_all).
+fn acl_pieces(read_all: bool) -> (String, String, u8) {
+    if read_all {
         (String::new(), String::new(), 2)
     } else {
         (
@@ -163,19 +163,19 @@ fn acl_pieces(full: bool) -> (String, String, u8) {
     }
 }
 
-/// Bind the fixed prefix: ws, then ptype+id+full for restricted principals.
+/// Bind the fixed prefix: ws, then ptype+id+read_all for restricted principals.
 fn bind_acl<'a>(
     q: sqlx::query::QueryAs<'a, sqlx::Postgres, HitRow, sqlx::postgres::PgArguments>,
     principal: &Principal,
-    full: bool,
+    read_all: bool,
 ) -> sqlx::query::QueryAs<'a, sqlx::Postgres, HitRow, sqlx::postgres::PgArguments> {
     let q = q.bind(principal.workspace_id);
-    if full {
+    if read_all {
         q
     } else {
         q.bind(principal.kind.as_str())
             .bind(principal.key_id)
-            .bind(full)
+            .bind(read_all)
     }
 }
 
@@ -184,9 +184,9 @@ async fn keyword(
     principal: &Principal,
     req: &SearchRequest<'_>,
     limit: i64,
-    full: bool,
+    read_all: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
-    let (cte, pred, base) = acl_pieces(full);
+    let (cte, pred, base) = acl_pieces(read_all);
     let (qp, lp) = (format!("${base}"), format!("${}", base + 1));
     let sql = format!(
         "{HITS_SELECT}{cte} \
@@ -202,7 +202,7 @@ async fn keyword(
          ORDER BY score DESC LIMIT {lp}",
         scope_clause(req.scope)
     );
-    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, full)
+    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, read_all)
         .bind(req.query)
         .bind(limit)
         .fetch_all(db.pool())
@@ -217,7 +217,7 @@ async fn vector(
     req: &SearchRequest<'_>,
     embedder: &dyn Embedder,
     limit: i64,
-    full: bool,
+    read_all: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
     let mut conn = db.pool().acquire().await.map_err(e)?;
     let gen = active_generation(&mut conn, principal.workspace_id, embedder).await?;
@@ -225,7 +225,7 @@ async fn vector(
     let qv = embedder.embed_query(req.query)?;
     let literal = to_pgvector_literal(&qv);
 
-    let (cte, pred, base) = acl_pieces(full);
+    let (cte, pred, base) = acl_pieces(read_all);
     let (gp, vp, lp) = (
         format!("${base}"),
         format!("${}", base + 1),
@@ -245,7 +245,7 @@ async fn vector(
          ORDER BY pe.embedding <=> {vp}::vector LIMIT {lp}",
         scope_clause(req.scope)
     );
-    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, full)
+    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, read_all)
         .bind(gen)
         .bind(&literal)
         .bind(limit)
@@ -259,11 +259,11 @@ async fn regex(
     db: &Db,
     principal: &Principal,
     req: &SearchRequest<'_>,
-    full: bool,
+    read_all: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
     // Postgres POSIX regex via `~`. ReDoS-safe engine on our side is a
     // non-issue (Rust regex never used here); syntax errors map to 400.
-    let (cte, pred, base) = acl_pieces(full);
+    let (cte, pred, base) = acl_pieces(read_all);
     let (qp, lp) = (format!("${base}"), format!("${}", base + 1));
     let sql = format!(
         "{HITS_SELECT}{cte} \
@@ -278,7 +278,7 @@ async fn regex(
          ORDER BY n.id, pa.ord LIMIT {lp}",
         scope_clause(req.scope)
     );
-    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, full)
+    let rows = bind_acl(sqlx::query_as::<_, HitRow>(&sql), principal, read_all)
         .bind(req.query)
         .bind(req.limit.max(1) as i64)
         .fetch_all(db.pool())
@@ -299,10 +299,10 @@ async fn hybrid_pass(
     req: &SearchRequest<'_>,
     embedder: &dyn Embedder,
     fetch_limit: i64,
-    full: bool,
+    read_all: bool,
 ) -> vctx_core::Result<Vec<SearchHit>> {
-    let kw = keyword(db, principal, req, fetch_limit, full).await?;
-    let vec = vector(db, principal, req, embedder, fetch_limit, full).await?;
+    let kw = keyword(db, principal, req, fetch_limit, read_all).await?;
+    let vec = vector(db, principal, req, embedder, fetch_limit, read_all).await?;
     Ok(fuse_rrf(&kw, &vec, req.limit))
 }
 
