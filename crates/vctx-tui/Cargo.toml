@@ -17,4 +17,5 @@ reqwest.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+diffy.workspace = true
 vctx-client-config = { path = "../vctx-client-config" }

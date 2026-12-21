@@ -43,6 +43,12 @@ cargo run -p vctx-tui                   # terminal workspace: browse · search �
 vctx-tui --check                        # headless: server health + credentials
 ```
 
+In the TUI's **Review** tab, press Enter to open a change, select an edit, and
+press Enter again for its full unified diff. The comparison uses the current
+file contents; the header indicates when the proposal was based on an older
+version. Use `j`/`k` or Page Up/Page Down to scroll, `h`/`l` to pan long lines,
+and Esc to return to the review controls.
+
 The full HTTP contract — every route, payload shape, error code, and ACL
 requirement — lives in [`docs/API.md`](docs/API.md).
 

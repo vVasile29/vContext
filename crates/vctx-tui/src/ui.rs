@@ -8,11 +8,11 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 
-use crate::app::{classify, flatten_tree, App, LineKind, Screen, FILTERS, MODES};
+use crate::app::{classify, flatten_tree, App, DiffView, LineKind, Screen, FILTERS, MODES};
 
 fn st(color: Color) -> Style {
     Style::default().fg(color)
@@ -45,9 +45,13 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_file(f, app, cols[1]);
         }
         Screen::Changes => {
-            let cols = split_body(chunks[2], 42);
-            draw_changes(f, app, cols[0]);
-            draw_change_detail(f, app, cols[1]);
+            if let Some(diff) = &app.diff {
+                draw_diff(f, diff, chunks[2]);
+            } else {
+                let cols = split_body(chunks[2], 42);
+                draw_changes(f, app, cols[0]);
+                draw_change_detail(f, app, cols[1]);
+            }
         }
         Screen::People => draw_people(f, app, chunks[2]),
     }
@@ -399,7 +403,7 @@ fn draw_change_detail(f: &mut Frame, app: &App, area: Rect) {
         );
         return;
     };
-    let mut lines = vec![
+    let lines = vec![
         Line::from(vec![
             Span::styled("status ", st(Color::DarkGray)),
             Span::styled(
@@ -415,8 +419,15 @@ fn draw_change_detail(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("note   ", st(Color::DarkGray)),
             Span::raw(change["note"].as_str().unwrap_or("").to_string()),
         ]),
-        Line::from(""),
     ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" review · Enter opens diff ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let sections = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(inner);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), sections[0]);
+    let mut items = Vec::with_capacity(edits.len());
     for (i, e) in edits.iter().enumerate() {
         let id = e["id"].as_str().unwrap_or("");
         let picked = app.picked.contains(id);
@@ -427,11 +438,7 @@ fn draw_change_detail(f: &mut Frame, app: &App, area: Rect) {
             "rejected" => Color::Red,
             _ => Color::DarkGray,
         };
-        let body_preview = e["proposedBody"]
-            .as_str()
-            .map(|b| b.chars().take(64).collect::<String>().replace('\n', "↵ "))
-            .unwrap_or_else(|| "(delete)".to_string());
-        lines.push(Line::from(vec![
+        items.push(ListItem::new(Line::from(vec![
             Span::styled(
                 format!("{} ", if i == app.det_sel { ">" } else { " " }),
                 st(Color::Cyan),
@@ -444,31 +451,67 @@ fn draw_change_detail(f: &mut Frame, app: &App, area: Rect) {
                     Color::DarkGray
                 }),
             ),
+            Span::raw(format!(" {:7} ", e["kind"].as_str().unwrap_or("?"))),
+            Span::styled(format!("[{res}] "), st(res_color)),
             Span::styled(
-                format!(
-                    " {:7} {:28} ",
-                    e["kind"].as_str().unwrap_or("?"),
-                    e["targetPath"]
-                        .as_str()
-                        .unwrap_or("?")
-                        .chars()
-                        .take(28)
-                        .collect::<String>()
-                ),
+                e["targetPath"].as_str().unwrap_or("?"),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("[{res:8}] "), st(res_color)),
-            Span::styled(body_preview, st(Color::DarkGray)),
-        ]));
+        ])));
     }
-    f.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" review — a ccept · r eject · SPACE mark · x partial resolve "),
-        ),
-        area,
+    let mut state = ListState::default().with_selected(Some(app.det_sel));
+    f.render_stateful_widget(
+        List::new(items).highlight_style(Style::default().bg(Color::DarkGray)),
+        sections[1],
+        &mut state,
     );
+}
+
+fn draw_diff(f: &mut Frame, diff: &DiffView, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" edit diff · Esc back ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let sections = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(inner);
+    let (summary, content) = match &diff.result {
+        None => (Line::raw("Loading diff…"), None),
+        Some(Err(error)) => (Line::styled(error, st(Color::LightRed)), None),
+        Some(Ok(content)) => (Line::raw(&content.summary), Some(content)),
+    };
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::styled(&diff.path, Style::default().add_modifier(Modifier::BOLD)),
+            summary,
+        ])
+        .wrap(Wrap { trim: true }),
+        sections[0],
+    );
+    if let Some(content) = content {
+        let visible: Vec<_> = content
+            .body
+            .lines()
+            .skip(diff.row)
+            .take(sections[1].height as usize)
+            .map(|line| {
+                let color = match line.chars().next().filter(|_| content.unified) {
+                    Some('+') => Color::LightGreen,
+                    Some('-') => Color::LightRed,
+                    Some('@') => Color::LightCyan,
+                    _ => Color::Reset,
+                };
+                let text: String = line
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == '\t')
+                    .collect();
+                Line::styled(text.replace('\t', "    "), st(color))
+            })
+            .collect();
+        f.render_widget(
+            Paragraph::new(visible).scroll((0, diff.column)),
+            sections[1],
+        );
+    }
 }
 
 fn draw_people(f: &mut Frame, app: &App, area: Rect) {
@@ -554,8 +597,10 @@ fn draw_keys(f: &mut Frame, app: &App, area: Rect) {
         }
         Screen::Search => "/ type · Enter run/open · t mode · x expand · j/k select",
         Screen::Changes => {
-            if app.detail.is_some() {
-                "j/k edit · SPACE mark · a accept · r reject · x resolve · Esc back"
+            if app.diff.is_some() {
+                "j/k scroll · PgUp/PgDn page · h/l pan · Esc back"
+            } else if app.detail.is_some() {
+                "Enter diff · j/k edit · SPACE mark · a accept · r reject · x resolve · Esc back"
             } else {
                 "f filter · j/k select · Enter open · r refresh"
             }
@@ -590,7 +635,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         Line::from("  browse    l open · h collapse · r refresh       v history"),
         Line::from("            e edit in $EDITOR · N new file"),
         Line::from("  search    / type · Enter run or open · t cycle mode · x expand on/off"),
-        Line::from("  review    f cycle filter · Enter open change"),
+        Line::from("  review    f cycle filter · Enter open change or selected edit diff"),
+        Line::from("            Diff: j/k scroll · PgUp/PgDn page · h/l pan · Esc back"),
         Line::from("            SPACE mark edit ACCEPT · a accept all · r reject all"),
         Line::from("            x PARTIAL RESOLVE: marked edits accepted,"),
         Line::from("              other pending edits rejected (mixed → partiallyApplied)"),

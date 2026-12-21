@@ -181,6 +181,10 @@ pub enum Cmd {
     RunSearch,
     LoadChanges,
     LoadChange(String),
+    LoadDiff {
+        request: u64,
+        edit: Value,
+    },
     Accept(String),
     Reject(String),
     Resolve {
@@ -215,6 +219,10 @@ pub enum AppEvent {
     SearchDone(Result<Vec<Value>, String>),
     Changes(Result<Vec<Value>, String>),
     ChangeDetail(Result<(Value, Vec<Value>), String>),
+    Diff {
+        request: u64,
+        result: Result<DiffContent, String>,
+    },
     /// Accept / reject / resolve / save / create finished.
     Done(Result<String, String>),
     People(Result<(Vec<Value>, Vec<Value>), String>),
@@ -228,6 +236,47 @@ pub struct FileView {
     pub protected: bool,
     pub content: String,
     pub scroll: usize,
+}
+
+#[derive(Debug)]
+pub struct DiffContent {
+    pub summary: String,
+    pub body: String,
+    pub unified: bool,
+}
+
+pub struct DiffView {
+    request: u64,
+    pub path: String,
+    pub result: Option<Result<DiffContent, String>>,
+    pub row: usize,
+    pub column: u16,
+}
+
+impl DiffView {
+    pub fn scroll(&mut self, delta: i32) {
+        if let Some(Ok(content)) = &self.result {
+            self.row = self
+                .row
+                .saturating_add_signed(delta as isize)
+                .min(content.body.lines().count().saturating_sub(1));
+        }
+    }
+
+    fn pan(&mut self, delta: i16) {
+        if let Some(Ok(content)) = &self.result {
+            let max_width = content
+                .body
+                .lines()
+                .map(|line| line.len() + 3 * line.bytes().filter(|byte| *byte == b'\t').count())
+                .max()
+                .unwrap_or(0);
+            self.column = self
+                .column
+                .saturating_add_signed(delta)
+                .min(u16::try_from(max_width.saturating_sub(1)).unwrap_or(u16::MAX));
+        }
+    }
 }
 
 pub struct App {
@@ -261,6 +310,8 @@ pub struct App {
     pub detail: Option<(Value, Vec<Value>)>,
     pub det_sel: usize,
     pub picked: BTreeSet<String>,
+    pub diff: Option<DiffView>,
+    diff_request: u64,
 
     // people
     pub people_tab: usize,
@@ -294,6 +345,8 @@ impl App {
             detail: None,
             det_sel: 0,
             picked: BTreeSet::new(),
+            diff: None,
+            diff_request: 0,
             people_tab: 0,
             members: Vec::new(),
             groups: Vec::new(),
@@ -533,14 +586,21 @@ impl App {
     }
 
     fn changes_key(&mut self, code: char) -> Option<Cmd> {
+        if let Some(diff) = &mut self.diff {
+            // Decision shortcuts never run while a reviewer is reading a diff.
+            match code {
+                'j' => diff.scroll(1),
+                'k' => diff.scroll(-1),
+                'h' => diff.pan(-8),
+                'l' => diff.pan(8),
+                '\x1b' => self.diff = None,
+                _ => {}
+            }
+            return None;
+        }
         // Detail view handles its own keys when open.
-        if let Some((change, edits)) = self.detail.clone() {
+        if let Some((change, edits)) = &self.detail {
             let cid = change["id"].as_str().unwrap_or("").to_string();
-            let pending: Vec<Value> = edits
-                .iter()
-                .filter(|e| e["resolution"].as_str() == Some("pending"))
-                .cloned()
-                .collect();
             match code {
                 'j' => {
                     self.det_sel = clamp_sel(self.det_sel + 1, edits.len());
@@ -549,6 +609,21 @@ impl App {
                 'k' => {
                     self.det_sel = self.det_sel.saturating_sub(1);
                     None
+                }
+                '\n' => {
+                    let edit = edits.get(self.det_sel)?.clone();
+                    self.diff_request += 1;
+                    self.diff = Some(DiffView {
+                        request: self.diff_request,
+                        path: edit["targetPath"].as_str().unwrap_or("?").to_owned(),
+                        result: None,
+                        row: 0,
+                        column: 0,
+                    });
+                    Some(Cmd::LoadDiff {
+                        request: self.diff_request,
+                        edit,
+                    })
                 }
                 ' ' => {
                     if let Some(id) = edits
@@ -568,11 +643,14 @@ impl App {
                 'a' => Some(Cmd::Accept(cid)),
                 'r' => Some(Cmd::Reject(cid)),
                 'x' => {
-                    if pending.is_empty() {
+                    if !edits
+                        .iter()
+                        .any(|e| e["resolution"].as_str() == Some("pending"))
+                    {
                         self.status = "no pending edits left to decide".into();
                         return None;
                     }
-                    match resolve_plan(&edits, &self.picked) {
+                    match resolve_plan(edits, &self.picked) {
                         Some((accept, reject)) => Some(Cmd::Resolve {
                             id: cid,
                             accept,
@@ -664,17 +742,25 @@ impl App {
                 self.changes = c;
                 self.ch_sel = 0;
                 self.detail = None;
+                self.diff = None;
             }
             AppEvent::Changes(Err(e)) => self.status = format!("changes: {e}"),
             AppEvent::ChangeDetail(Ok((c, edits))) => {
                 self.detail = Some((c, edits));
+                self.diff = None;
                 self.det_sel = 0;
                 self.picked.clear();
             }
             AppEvent::ChangeDetail(Err(e)) => self.status = format!("change: {e}"),
+            AppEvent::Diff { request, result } => {
+                if let Some(diff) = self.diff.as_mut().filter(|diff| diff.request == request) {
+                    diff.result = Some(result);
+                }
+            }
             AppEvent::Done(Ok(msg)) => {
                 self.status = msg;
                 self.detail = None;
+                self.diff = None;
                 self.picked.clear();
             }
             AppEvent::Done(Err(e)) => {

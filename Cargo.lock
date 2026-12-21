@@ -6276,6 +6276,7 @@ name = "vctx-tui"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "diffy",
  "ratatui",
  "reqwest",
  "serde_json",
