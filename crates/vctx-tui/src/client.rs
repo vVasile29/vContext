@@ -3,42 +3,39 @@
 //! the status bar — the TUI never panics on a bad response).
 
 use serde_json::{json, Value};
+use vctx_client_config::Connection;
 
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     base: String,
-    key: String,
-    workspace: Option<String>,
+    connection: Connection,
 }
 
 impl Client {
-    pub fn new(base: String, key: String, workspace: Option<String>) -> Self {
+    pub fn new(connection: Connection) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .expect("reqwest client");
         Self {
             http,
-            base: base.trim_end_matches('/').to_string(),
-            key,
-            workspace,
+            base: connection.server.trim_end_matches('/').to_string(),
+            connection,
         }
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let mut r = self
-            .http
-            .request(method, format!("{}{}", self.base, path))
-            .bearer_auth(&self.key);
-        if let Some(w) = &self.workspace {
-            r = r.header("X-Workspace", w);
-        }
-        r
+        self.http.request(method, format!("{}{}", self.base, path))
     }
 
     async fn send(&self, r: reqwest::RequestBuilder) -> Result<Value, String> {
-        let resp = r.send().await.map_err(|e| err_line(&e.to_string()))?;
+        let request = self
+            .connection
+            .authorize(r)
+            .await
+            .map_err(|e| err_line(&e.to_string()))?;
+        let resp = request.send().await.map_err(|e| err_line(&e.to_string()))?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
         if status.is_success() {
