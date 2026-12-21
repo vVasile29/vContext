@@ -9,6 +9,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
+use vctx_client_config::Connection;
 
 #[derive(Parser)]
 #[command(
@@ -34,6 +35,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Sign in as a person through your browser
+    Login,
+    /// Remove the saved personal sign-in from this machine
+    Logout,
     /// One-shot bootstrap: create the first workspace + API key
     Init {
         #[arg(long, default_value = "default")]
@@ -295,32 +300,25 @@ enum SkillsCmd {
 struct Api {
     http: Client,
     base: String,
-    key: Option<String>,
-    workspace: Option<String>,
+    connection: Connection,
 }
 
 impl Api {
-    fn new(base: &str, key: Option<String>, workspace: Option<String>) -> Self {
+    fn new(connection: Connection) -> Self {
         Self {
             http: Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()
                 .unwrap(),
-            base: base.trim_end_matches('/').to_string(),
-            key,
-            workspace,
+            base: connection.server.trim_end_matches('/').to_string(),
+            connection,
         }
     }
 
-    fn req(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
-        let mut r = self.http.request(method, format!("{}{}", self.base, path));
-        if let Some(k) = &self.key {
-            r = r.bearer_auth(k);
-        }
-        if let Some(w) = &self.workspace {
-            r = r.header("x-workspace", w);
-        }
-        Ok(r)
+    async fn req(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        self.connection
+            .authorize(self.http.request(method, format!("{}{}", self.base, path)))
+            .await
     }
 
     async fn call(
@@ -329,7 +327,7 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        let mut r = self.req(method, path)?;
+        let mut r = self.req(method, path).await?;
         if let Some(b) = body {
             r = r.json(&b);
         }
@@ -516,10 +514,24 @@ fn print_tree(v: &Value) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let connection = vctx_client_config::Connection::load(cli.server, cli.key, cli.workspace)?;
-    let api = Api::new(&connection.server, connection.key, connection.workspace);
+    match cli.cmd {
+        Cmd::Login => {
+            println!("{}", Connection::login(cli.server, cli.workspace).await?);
+            return Ok(());
+        }
+        Cmd::Logout => {
+            Connection::logout().await?;
+            println!(
+                "Removed the local personal sign-in. Any configured API key remains available."
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+    let api = Api::new(Connection::load(cli.server, cli.key, cli.workspace)?);
 
     match cli.cmd {
+        Cmd::Login | Cmd::Logout => unreachable!(),
         Cmd::Init {
             workspace,
             key_name,
@@ -1254,10 +1266,11 @@ async fn main() -> Result<()> {
 async fn bridge(api: &Api) -> Result<()> {
     use std::io::{BufRead, Write};
     let http = api.http.clone();
-    let key = api
-        .key
-        .clone()
-        .context("bridge requires a key file in vContext config, --key, or VCTX_KEY")?;
+    if !api.connection.has_credentials() {
+        return Err(anyhow!(
+            "bridge requires vctx login or a configured API key"
+        ));
+    }
     let url = format!("{}/mcp", api.base);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -1268,14 +1281,21 @@ async fn bridge(api: &Api) -> Result<()> {
         if line.is_empty() {
             continue;
         }
-        let resp = http
+        let request = http
             .post(&url)
-            .bearer_auth(&key)
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
-            .body(line)
-            .send()
-            .await;
+            .body(line);
+        let request = match api.connection.authorize(request).await {
+            Ok(request) => request,
+            Err(error) => {
+                let out = json!({"error": {"message": error.to_string()}});
+                writeln!(stdout, "{out}")?;
+                stdout.flush()?;
+                continue;
+            }
+        };
+        let resp = request.send().await;
 
         // Serialize one answer per request line. SSE-framed answers get
         // unwrapped to their data payload.

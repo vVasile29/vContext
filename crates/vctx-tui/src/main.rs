@@ -51,13 +51,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base = connection.server.trim_end_matches('/').to_string();
 
     if args.check {
-        return check(&base, connection.key.as_deref(), connection.workspace).await;
+        return check(&base, connection).await;
     }
-    let key = connection.key.unwrap_or_default();
-    if key.is_empty() {
-        return Err("no API key: configure a key file, pass --key, or set VCTX_KEY".into());
+    if !connection.has_credentials() {
+        return Err("no credentials: run vctx login or configure an API key".into());
     }
-    let client = Client::new(base.clone(), key, connection.workspace);
+    let client = Client::new(connection);
     let mut app = App::new(base);
 
     // Panic-safe terminal: always hand the shell back usable.
@@ -140,8 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// `--check`: probe healthz + credentials without touching the TTY.
 async fn check(
     base: &str,
-    key: Option<&str>,
-    workspace: Option<String>,
+    connection: vctx_client_config::Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -154,11 +152,10 @@ async fn check(
         }
         Err(e) => return Err(format!("cannot reach {base}: {e}").into()),
     }
-    let Some(key) = key.filter(|k| !k.is_empty()) else {
-        println!("key      MISSING (vContext config / --key / VCTX_KEY)");
-        return Err("no API key".into());
-    };
-    let client = Client::new(base.to_string(), key.to_string(), workspace);
+    if !connection.has_credentials() {
+        return Err("no credentials: run vctx login or configure an API key".into());
+    }
+    let client = Client::new(connection);
     match client.me().await {
         Ok(v) => {
             let groups = v["groups"]

@@ -64,6 +64,29 @@ Store the key separately in `api-key`, readable only by your user (`chmod 600`).
 override environment variables, which override the file. If you override the
 server URL, the saved key and workspace are not used for the other server.
 
+For personal sign-in, add an `oidc` block with your deployment's issuer and
+public client ID:
+
+```json
+{
+  "server": "https://context.example.com",
+  "oidc": {
+    "issuer": "https://login.example.com/realms/company",
+    "client_id": "vcontext"
+  }
+}
+```
+
+The identity provider must enable the OAuth device grant for that client.
+Run `vctx login`, open the printed URL, and sign in using the email invited to
+the workspace. `vctx me` shows the linked identity and role. Both clients use
+and refresh the saved session from the private `session.json` in the config
+directory, including the workspace selected at sign-in. Use `--workspace`
+to select a different workspace for a command. A personal session takes
+priority over `key_file`; an explicit
+`--key` or `VCTX_KEY` still takes priority over the session. `vctx logout`
+removes the local session; if a key file is configured, it remains available.
+
 ## What works today (POC)
 
 | Capability | Status |
