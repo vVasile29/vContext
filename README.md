@@ -46,6 +46,24 @@ vctx-tui --check                        # headless: server health + credentials
 The full HTTP contract — every route, payload shape, error code, and ACL
 requirement — lives in [`docs/API.md`](docs/API.md).
 
+### Persistent CLI and TUI settings
+
+Create `~/.config/vcontext/config.json` (or `vcontext/config.json` under
+`$XDG_CONFIG_HOME`) to connect both clients without exporting credentials:
+
+```json
+{
+  "server": "https://context.example.com",
+  "key_file": "api-key"
+}
+```
+
+Store the key separately in `api-key`, readable only by your user (`chmod 600`).
+`key_file` can be absolute or relative to the config directory. You can also set
+`workspace` if your credentials need an explicit workspace selection. Flags
+override environment variables, which override the file. If you override the
+server URL, the saved key and workspace are not used for the other server.
+
 ## What works today (POC)
 
 | Capability | Status |

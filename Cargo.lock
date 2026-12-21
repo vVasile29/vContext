@@ -6112,6 +6112,16 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+ "vctx-client-config",
+]
+
+[[package]]
+name = "vctx-client-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6256,6 +6266,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "vctx-client-config",
 ]
 
 [[package]]
