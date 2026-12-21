@@ -5,6 +5,8 @@
 use serde_json::{json, Value};
 use vctx_client_config::Connection;
 
+use crate::app::DiffContent;
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -66,6 +68,38 @@ impl Client {
     pub async fn open(&self, id: &str) -> Result<Value, String> {
         self.send(self.req(reqwest::Method::GET, &format!("/v1/files/{id}")))
             .await
+    }
+
+    pub async fn diff(&self, edit: &Value) -> Result<DiffContent, String> {
+        let proposed = edit["proposedBody"].as_str();
+        let kind = edit["kind"].as_str().unwrap_or_default();
+        let after = match kind {
+            "create" | "replace" => proposed.ok_or("This edit has no proposed content.")?,
+            "delete" => "",
+            _ => return Err("This edit type has no diff preview.".to_owned()),
+        };
+        if kind == "create" {
+            return Ok(unified_diff("", after, "New file".to_owned()));
+        }
+
+        let current = match edit["nodeId"].as_str() {
+            Some(id) => self.open(id).await,
+            None => Err("The edit has no file ID.".to_owned()),
+        };
+        let file = match current {
+            Ok(file) if file["content"].is_string() => file,
+            Ok(_) => return proposed_preview(proposed, "The file response had no content."),
+            Err(error) => return proposed_preview(proposed, &error),
+        };
+        let before = file["content"].as_str().expect("checked above");
+        let mut summary = "Current content → proposed content".to_owned();
+        if let Some(version) = file["node"]["version"].as_i64() {
+            summary = format!("Current v{version} → proposed content");
+            if let Some(base) = edit["baseVersion"].as_i64().filter(|base| *base != version) {
+                summary.push_str(&format!(" (proposal based on v{base})"));
+            }
+        }
+        Ok(unified_diff(before, after, summary))
     }
 
     pub async fn history(&self, id: &str) -> Result<Vec<Value>, String> {
@@ -183,6 +217,35 @@ impl Client {
     }
 }
 
+fn unified_diff(before: &str, after: &str, summary: String) -> DiffContent {
+    let patch = diffy::create_patch(before, after);
+    let body = if patch.hunks().is_empty() {
+        "No text differences.".to_owned()
+    } else {
+        // The view already names the file and explains the comparison.
+        patch
+            .to_string()
+            .lines()
+            .skip(2)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    DiffContent {
+        summary,
+        body,
+        unified: true,
+    }
+}
+
+fn proposed_preview(proposed: Option<&str>, error: &str) -> Result<DiffContent, String> {
+    let body = proposed.ok_or_else(|| format!("Cannot load current content: {error}"))?;
+    Ok(DiffContent {
+        summary: format!("Proposed content only. Cannot load current content: {error}"),
+        body: body.to_owned(),
+        unified: false,
+    })
+}
+
 /// One-line, terminal-safe error text.
 fn err_line(s: &str) -> String {
     s.chars()
@@ -202,4 +265,36 @@ fn urlenc(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_includes_all_new_lines_and_marks_replacements() {
+        let body = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
+        let added = unified_diff("", &body, "new".into());
+        assert_eq!(
+            added
+                .body
+                .lines()
+                .filter(|line| line.starts_with('+'))
+                .count(),
+            100
+        );
+        assert!(added.body.ends_with("+line 99"));
+        let replaced = unified_diff("old\n", "new\n", "replace".into());
+        assert!(replaced.body.contains("\n-old\n+new"));
+        let deleted = unified_diff("old\n", "", "delete".into());
+        assert!(deleted.body.ends_with("-old"));
+    }
+
+    #[test]
+    fn unavailable_base_never_pretends_a_replacement_is_an_addition() {
+        let preview = proposed_preview(Some("new body"), "file not found").unwrap();
+        assert!(!preview.unified);
+        assert_eq!(preview.body, "new body");
+        assert!(proposed_preview(None, "file not found").is_err());
+    }
 }

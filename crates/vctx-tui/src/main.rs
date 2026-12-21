@@ -94,7 +94,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 match k.code {
                     KeyCode::PageDown | KeyCode::Char('d') if ctrl => scroll(&mut app, 10),
-                    KeyCode::PageUp | KeyCode::Char('u') if ctrl => scroll(&mut app, -10),
+                        KeyCode::PageUp | KeyCode::Char('u') if ctrl => scroll(&mut app, -10),
+                        KeyCode::PageDown if app.screen == Screen::Changes && app.diff.is_some() => {
+                            scroll(&mut app, 10);
+                        }
+                        KeyCode::PageUp if app.screen == Screen::Changes && app.diff.is_some() => {
+                            scroll(&mut app, -10);
+                        }
+                        KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+                            if app.screen == Screen::Changes && app.diff.is_some() =>
+                        {
+                            let key = match k.code {
+                                KeyCode::Up => 'k',
+                                KeyCode::Down => 'j',
+                                KeyCode::Left => 'h',
+                                _ => 'l',
+                            };
+                            app.on_key(key, false);
+                        }
                     KeyCode::Char(c) => {
                         if let Some(cmd) = app.on_key(c, k.modifiers.contains(KeyModifiers::SHIFT))
                         {
@@ -279,6 +296,12 @@ fn spawn_input_thread(paused: Arc<AtomicBool>) -> UnboundedReceiver<Event> {
 }
 
 fn scroll(app: &mut App, delta: i32) {
+    if app.screen == Screen::Changes {
+        if let Some(diff) = &mut app.diff {
+            diff.scroll(delta);
+        }
+        return;
+    }
     if let Some(f) = app.file.as_mut() {
         f.scroll = (f.scroll as i64 + delta as i64).max(0) as usize;
     }
@@ -308,6 +331,10 @@ fn dispatch(cmd: Cmd, client: Client, evtx: UnboundedSender<AppEvent>) {
             Cmd::LoadHistory(id) => AppEvent::History(client.history(&id).await),
             Cmd::RunSearch | Cmd::LoadChanges => unreachable!("handled with live app state"),
             Cmd::LoadChange(id) => AppEvent::ChangeDetail(client.change(&id).await),
+            Cmd::LoadDiff { request, edit } => AppEvent::Diff {
+                request,
+                result: client.diff(&edit).await,
+            },
             Cmd::Accept(id) => AppEvent::Done(
                 client
                     .accept(&id)
