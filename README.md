@@ -52,10 +52,11 @@ and Esc to return to the review controls.
 The full HTTP contract — every route, payload shape, error code, and ACL
 requirement — lives in [`docs/API.md`](docs/API.md).
 
-### Persistent CLI and TUI settings
+### Persistent CLI, TUI, and bridge settings
 
 Create `~/.config/vcontext/config.json` (or `vcontext/config.json` under
-`$XDG_CONFIG_HOME`) to connect both clients without exporting credentials:
+`$XDG_CONFIG_HOME`) to connect the clients without exporting credentials. The
+original single-connection format remains supported:
 
 ```json
 {
@@ -64,34 +65,74 @@ Create `~/.config/vcontext/config.json` (or `vcontext/config.json` under
 }
 ```
 
-Store the key separately in `api-key`, readable only by your user (`chmod 600`).
-`key_file` can be absolute or relative to the config directory. You can also set
-`workspace` if your credentials need an explicit workspace selection. Flags
-override environment variables, which override the file. If you override the
-server URL, the saved key and workspace are not used for the other server.
-
-For personal sign-in, add an `oidc` block with your deployment's issuer and
-public client ID:
+For multiple vaults, use named profiles instead. Each profile has its own
+server, API key file, optional workspace, OIDC settings, and saved session:
 
 ```json
 {
-  "server": "https://context.example.com",
-  "oidc": {
-    "issuer": "https://login.example.com/realms/company",
-    "client_id": "vcontext"
+  "default_profile": "tipfela",
+  "profiles": {
+    "tipfela": {
+      "server": "https://context.tipfela.de",
+      "key_file": "company-key",
+      "oidc": {
+        "issuer": "https://login.tipfela.de/realms/prod",
+        "client_id": "vcontext"
+      }
+    },
+    "vcontext": {
+      "server": "https://context.vasile.digital",
+      "key_file": "personal-key",
+      "oidc": {
+        "issuer": "https://login.vasile.digital/realms/prod",
+        "client_id": "vcontext"
+      }
+    }
   }
 }
 ```
 
-The identity provider must enable the OAuth device grant for that client.
-Run `vctx login`, open the printed URL, and sign in using the email invited to
-the workspace. `vctx me` shows the linked identity and role. Both clients use
-and refresh the saved session from the private `session.json` in the config
-directory, including the workspace selected at sign-in. Use `--workspace`
-to select a different workspace for a command. A personal session takes
-priority over `key_file`; an explicit
-`--key` or `VCTX_KEY` still takes priority over the session. `vctx logout`
-removes the local session; if a key file is configured, it remains available.
+Select a profile explicitly, just like selecting a kubectl context:
+
+```bash
+vctx login --profile tipfela
+vctx --profile tipfela me
+vctx-tui --profile vcontext --check
+vctx --profile vcontext bridge
+vctx logout --profile vcontext
+```
+
+`VCTX_PROFILE` is the environment equivalent of `--profile` for the CLI, TUI,
+and stdio bridge. Precedence is explicit flag, then `VCTX_PROFILE`, then
+`default_profile`. If profiles are configured without a default, a selection is
+required so a command cannot silently use the wrong vault. Profile names may
+contain letters, numbers, `.`, `_`, and `-`.
+
+Each named profile stores its personal session and lock at
+`sessions/<profile>.json` and `sessions/<profile>.lock`. The legacy
+single-connection format continues to use `session.json` and `session.lock`.
+When converting an existing setup, move its session to the default profile's
+session path rather than copying credentials between vaults.
+
+`key_file` can be absolute or relative to the config directory; store keys
+separately and readable only by your user (`chmod 600`). You can also set
+`workspace` when credentials need an explicit workspace selection. Flags
+override environment variables, which override the file. If you override the
+server URL, the profile's saved key, session, and workspace are not used for
+the other server; an explicit `--key` still works.
+
+For personal sign-in, the profile's `oidc` block contains your deployment's
+issuer and public client ID. The identity provider must enable the OAuth
+device grant for that client. Run `vctx login --profile <name>`, open the
+printed URL, and sign in using the email invited to the workspace. `vctx me`
+shows the linked identity and role. Both clients use and refresh the selected
+profile's private session, including the workspace selected at sign-in. Use
+`--workspace` to select a different workspace for a command. A personal session
+takes priority over `key_file`; an explicit `--key` or `VCTX_KEY` still takes
+priority over the session. If a saved session is expired or revoked, run
+`vctx login --profile <name>` again or pass an explicit `--key`; the client does
+not silently switch identities. `vctx logout --profile <name>` removes only
+that profile's local session; configured API key files remain available.
 
 ## What works today (POC)
 
@@ -236,6 +277,10 @@ For desktop clients that only spawn stdio servers, use the bridge:
   }
 }
 ```
+
+To use a named profile instead of inline credentials, set
+`"args": ["--profile", "vcontext", "bridge"]` or set `VCTX_PROFILE=vcontext`.
+The bridge uses the same profile-specific session and key selection as the CLI.
 
 Agents get the same guarantees as humans: protected folders park their
 writes for review, stale edits merge, true conflicts come back as

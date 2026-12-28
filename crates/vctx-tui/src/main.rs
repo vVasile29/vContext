@@ -39,6 +39,9 @@ struct Args {
     /// Workspace id (defaults to the key's home workspace).
     #[arg(long, env = "VCTX_WORKSPACE")]
     workspace: Option<String>,
+    /// Named connection profile from config.json (or VCTX_PROFILE).
+    #[arg(long, env = "VCTX_PROFILE", value_name = "NAME")]
+    profile: Option<String>,
     /// Check connectivity + credentials, print a summary, exit (no TTY).
     #[arg(long)]
     check: bool,
@@ -47,14 +50,21 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    let connection = vctx_client_config::Connection::load(args.server, args.key, args.workspace)?;
+    let connection = vctx_client_config::Connection::load_with_profile(
+        args.server,
+        args.key,
+        args.workspace,
+        args.profile,
+    )?;
     let base = connection.server.trim_end_matches('/').to_string();
 
     if args.check {
         return check(&base, connection).await;
     }
     if !connection.has_credentials() {
-        return Err("no credentials: run vctx login or configure an API key".into());
+        return Err(
+            "no credentials: run vctx login --profile <name> or configure an API key".into(),
+        );
     }
     let client = Client::new(connection);
     let mut app = App::new(base);
@@ -161,6 +171,10 @@ async fn check(
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
+    match connection.profile_name() {
+        Some(profile) => println!("profile  {profile}"),
+        None => println!("profile  legacy"),
+    }
     match http.get(format!("{base}/healthz")).send().await {
         Ok(r) if r.status().is_success() => println!("server   {base} — healthz ok"),
         Ok(r) => {
@@ -170,7 +184,9 @@ async fn check(
         Err(e) => return Err(format!("cannot reach {base}: {e}").into()),
     }
     if !connection.has_credentials() {
-        return Err("no credentials: run vctx login or configure an API key".into());
+        return Err(
+            "no credentials: run vctx login --profile <name> or configure an API key".into(),
+        );
     }
     let client = Client::new(connection);
     match client.me().await {
