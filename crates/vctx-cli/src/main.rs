@@ -1,7 +1,7 @@
 //! vctx — the vContext CLI. One binary, REST client to any vContext server.
 //!
 //! Config: `vcontext/config.json` under the user's configuration directory,
-//! with flags and environment variables for overrides.
+//! with named profiles and flags/environment variables for overrides.
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
@@ -28,6 +28,9 @@ struct Cli {
     /// person belongs to more than one workspace.
     #[arg(long, env = "VCTX_WORKSPACE", global = true)]
     workspace: Option<String>,
+    /// Named connection profile from config.json (or VCTX_PROFILE).
+    #[arg(long, env = "VCTX_PROFILE", global = true, value_name = "NAME")]
+    profile: Option<String>,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -514,23 +517,36 @@ fn print_tree(v: &Value) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.cmd {
+    let Cli {
+        server,
+        key,
+        workspace,
+        profile,
+        cmd,
+    } = cli;
+    match &cmd {
         Cmd::Login => {
-            println!("{}", Connection::login(cli.server, cli.workspace).await?);
+            println!(
+                "{}",
+                Connection::login_with_profile(server.clone(), workspace.clone(), profile.clone(),)
+                    .await?
+            );
             return Ok(());
         }
         Cmd::Logout => {
-            Connection::logout().await?;
+            Connection::logout_with_profile(profile.clone()).await?;
             println!(
-                "Removed the local personal sign-in. Any configured API key remains available."
+                "Removed the selected profile's local personal sign-in. Any configured API key remains available."
             );
             return Ok(());
         }
         _ => {}
     }
-    let api = Api::new(Connection::load(cli.server, cli.key, cli.workspace)?);
+    let api = Api::new(Connection::load_with_profile(
+        server, key, workspace, profile,
+    )?);
 
-    match cli.cmd {
+    match cmd {
         Cmd::Login | Cmd::Logout => unreachable!(),
         Cmd::Init {
             workspace,

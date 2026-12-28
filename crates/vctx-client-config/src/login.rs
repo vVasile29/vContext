@@ -3,11 +3,10 @@ use reqwest::{Client, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::{sleep_until, Instant};
 
-pub(super) const SESSION_FILE: &str = "session.json";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -18,7 +17,8 @@ pub(super) struct OidcConfig {
 
 #[derive(Clone)]
 pub(super) struct Login {
-    dir: PathBuf,
+    session_path: PathBuf,
+    lock_path: PathBuf,
     server: String,
     oidc: OidcConfig,
 }
@@ -63,15 +63,22 @@ pub(super) struct Session {
 }
 
 impl Login {
-    pub(super) fn new(dir: PathBuf, server: &str, oidc: OidcConfig) -> Result<Self> {
+    pub(super) fn new(session_path: PathBuf, server: &str, oidc: OidcConfig) -> Result<Self> {
         let server = server.trim_end_matches('/').to_owned();
         secure_url(&server).context("invalid vContext server URL for personal login")?;
         secure_url(&oidc.issuer).context("invalid OIDC issuer URL")?;
         ensure!(!oidc.client_id.trim().is_empty(), "OIDC client_id is empty");
-        Ok(Self { dir, server, oidc })
+        let lock_path = session_path.with_extension("lock");
+        Ok(Self {
+            session_path,
+            lock_path,
+            server,
+            oidc,
+        })
     }
 
     pub(super) async fn sign_in(&self, workspace: Option<String>) -> Result<String> {
+        self.prepare_session_dir()?;
         let http = http_client()?;
         let discovery = self.discover(&http).await?;
         let device: DeviceCode = http
@@ -166,16 +173,15 @@ impl Login {
         let workspace = profile["workspaceId"]
             .as_str()
             .context("missing vContext workspace ID")?;
-        let _lock = lock_session(self.dir.clone()).await?;
+        let _lock = lock_session(self.lock_path.clone()).await?;
         self.store(token, None, Some(workspace.to_owned()))?;
         Ok(format!("Signed in to {} as {actor} ({role}).", self.server))
     }
 
     pub(super) async fn session(&self) -> Result<Session> {
-        let path = self.dir.join(SESSION_FILE);
         let read_session = || -> Result<Session> {
-            let session: Session =
-                read_json(&path).context("cannot read your vContext sign-in; run `vctx login`")?;
+            let session: Session = read_json(&self.session_path)
+                .context("cannot read your vContext sign-in; run `vctx login`")?;
             ensure!(
                 session.server == self.server && session.oidc == self.oidc,
                 "saved sign-in is for different settings; run `vctx login` again"
@@ -187,7 +193,7 @@ impl Login {
             return Ok(session);
         }
         // Wait for other client processes before using a potentially rotating refresh token.
-        let _lock = lock_session(self.dir.clone()).await?;
+        let _lock = lock_session(self.lock_path.clone()).await?;
         let session = read_session()?;
         if session.expires_at > now()? + 30 {
             return Ok(session);
@@ -237,6 +243,16 @@ impl Login {
         Ok(discovery)
     }
 
+    fn prepare_session_dir(&self) -> Result<()> {
+        let dir = session_dir(&self.session_path);
+        std::fs::create_dir_all(dir).with_context(|| {
+            format!(
+                "could not create vContext session directory {}",
+                dir.display()
+            )
+        })
+    }
+
     fn store(
         &self,
         token: TokenResponse,
@@ -251,35 +267,43 @@ impl Login {
             expires_at: now()?.saturating_add(token.expires_in),
             workspace,
         };
+        self.prepare_session_dir()?;
         // NamedTempFile is private by default and persist replaces the session atomically.
-        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
+        let dir = session_dir(&self.session_path);
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut file, &session)?;
         file.as_file().sync_all()?;
-        file.persist(self.dir.join(SESSION_FILE))
+        file.persist(&self.session_path)
             .context("could not save the vContext sign-in")?;
         Ok(session)
     }
 }
 
-pub(super) async fn sign_out(dir: PathBuf) -> Result<()> {
-    if !dir.try_exists()? {
+pub(super) async fn sign_out(session_path: PathBuf) -> Result<()> {
+    if !session_path.try_exists()? {
         return Ok(());
     }
-    let _lock = lock_session(dir.clone()).await?;
-    match std::fs::remove_file(dir.join(SESSION_FILE)) {
+    let _lock = lock_session(session_path.with_extension("lock")).await?;
+    match std::fs::remove_file(&session_path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).context("could not remove the saved vContext sign-in"),
     }
 }
 
-async fn lock_session(dir: PathBuf) -> Result<File> {
+fn session_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+async fn lock_session(path: PathBuf) -> Result<File> {
     tokio::task::spawn_blocking(move || {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(dir.join("session.lock"))?;
+            .open(path)?;
         fs2::FileExt::lock_exclusive(&file)?;
         Ok(file)
     })
@@ -330,6 +354,59 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn read_json<T: DeserializeOwned>(path: &std::path::Path) -> Result<T> {
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_reader(File::open(path)?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn profile_sessions_have_independent_files_and_locks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let oidc = OidcConfig {
+            issuer: "https://login.example.com".to_owned(),
+            client_id: "vcontext".to_owned(),
+        };
+        let one = Login::new(
+            dir.path().join("sessions/one.json"),
+            "https://one.example.com",
+            oidc.clone(),
+        )?;
+        let two = Login::new(
+            dir.path().join("sessions/two.json"),
+            "https://two.example.com",
+            oidc,
+        )?;
+        assert_ne!(one.session_path, two.session_path);
+        assert_ne!(one.lock_path, two.lock_path);
+
+        for (login, token, workspace) in [
+            (&one, "one-token", "one-workspace"),
+            (&two, "two-token", "two-workspace"),
+        ] {
+            login.store(
+                TokenResponse {
+                    access_token: token.to_owned(),
+                    refresh_token: None,
+                    expires_in: 3600,
+                },
+                None,
+                Some(workspace.to_owned()),
+            )?;
+        }
+
+        let one_session: Session = read_json(&one.session_path)?;
+        let two_session: Session = read_json(&two.session_path)?;
+        assert_eq!(one_session.access_token, "one-token");
+        assert_eq!(two_session.access_token, "two-token");
+        assert_eq!(one_session.workspace.as_deref(), Some("one-workspace"));
+        assert_eq!(two_session.workspace.as_deref(), Some("two-workspace"));
+
+        sign_out(one.session_path.clone()).await?;
+        assert!(!one.session_path.exists());
+        assert!(two.session_path.exists());
+        Ok(())
+    }
 }
