@@ -159,3 +159,9 @@ polish item — tracked in the backlog).
 | workflow stuck on "waiting for runner" | runner not registered — set `GITEA_RUNNER_TOKEN` and `up -d runner`; check `docker logs gitea-runner-1` |
 | workflow push `denied` | Actions token can't write packages: repo Settings → Actions → enable package write, or use a personal token secret |
 | migration checksum error after a restore | you restored an older dump over newer code — restore matching-or-newer, or repair `_sqlx_migrations.checksum` deliberately |
+## MCP host allowlist
+
+For remote MCP clients, configure `VCTX_MCP_ALLOWED_HOSTS` in the server
+environment with the external HTTP `Host` values forwarded by your proxy
+(comma-separated hostnames, with a port if used). Keep it unset for
+loopback-only access. This setting does not replace authentication.

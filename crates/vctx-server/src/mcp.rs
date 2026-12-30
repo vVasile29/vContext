@@ -16,7 +16,8 @@ pub fn mcp_service(services: Services) -> StreamableHttpService<VctxMcp, NeverSe
         // Stateless MCP: no session issuance at all...
         .with_legacy_session_mode(false)
         // ...and JSON answers keep the stdio bridge and curl tests simple.
-        .with_json_response(true);
+        .with_json_response(true)
+        .with_allowed_hosts(allowed_hosts());
 
     StreamableHttpService::new(
         move || {
@@ -33,4 +34,19 @@ pub fn mcp_service(services: Services) -> StreamableHttpService<VctxMcp, NeverSe
         NeverSessionManager::default().into(),
         config,
     )
+}
+
+/// Keep the default loopback allowlist and opt in to explicit proxy hosts.
+fn allowed_hosts() -> Vec<String> {
+    let mut hosts = StreamableHttpServerConfig::default().allowed_hosts;
+    if let Ok(extra) = std::env::var("VCTX_MCP_ALLOWED_HOSTS") {
+        hosts.extend(
+            extra
+                .split(',')
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    hosts
 }
