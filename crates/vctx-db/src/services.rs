@@ -46,6 +46,7 @@ pub struct Services {
     db: Db,
     embedder: Arc<dyn Embedder>,
     expander: Arc<dyn QueryExpander>,
+    people_reader_group: Option<Arc<str>>,
 }
 
 impl Services {
@@ -54,6 +55,7 @@ impl Services {
             db,
             embedder,
             expander: Arc::new(NoExpander),
+            people_reader_group: None,
         }
     }
 
@@ -61,6 +63,11 @@ impl Services {
     /// the default — search is fully offline and deterministic.
     pub fn with_expander(mut self, expander: Arc<dyn QueryExpander>) -> Self {
         self.expander = expander;
+        self
+    }
+
+    pub fn with_people_reader_group(mut self, group: Option<Arc<str>>) -> Self {
+        self.people_reader_group = group;
         self
     }
 
@@ -155,6 +162,18 @@ impl Services {
                 what
             )))
         }
+    }
+
+    async fn require_people_read(&self, p: &Principal, what: &str) -> vctx_core::Result<()> {
+        if p.kind == PrincipalKind::User {
+            if let Some(allowed) = &self.people_reader_group {
+                let groups = users::group_names(self.db.pool(), p.workspace_id, &p.groups).await?;
+                if groups.iter().any(|name| name == allowed.as_ref()) {
+                    return Ok(());
+                }
+            }
+        }
+        self.require_owner(p, what).await
     }
 
     // ------------------------------------------------------------ bootstrap
@@ -269,7 +288,7 @@ impl Services {
     // ------------------------------------------------- members, groups, roles
 
     pub async fn list_members(&self, p: &Principal) -> vctx_core::Result<Vec<users::Member>> {
-        self.require_owner(p, "listing members").await?;
+        self.require_people_read(p, "listing members").await?;
         users::list_members(self.db.pool(), p.workspace_id).await
     }
 
@@ -332,10 +351,26 @@ impl Services {
     }
 
     pub async fn list_groups(&self, p: &Principal) -> vctx_core::Result<Vec<users::Group>> {
-        // Any member may see the roster; managing access to groups is
-        // done through grants (owner-gated like everything else).
-        self.require_owner(p, "listing groups").await?;
+        self.require_people_read(p, "listing groups").await?;
         users::list_groups(self.db.pool(), p.workspace_id).await
+    }
+
+    /// Register the exact IdP path without granting access or enrolling members.
+    pub async fn register_group(&self, p: &Principal, name: &str) -> vctx_core::Result<Id> {
+        self.require_owner(p, "registering groups").await?;
+        if name.len() > 200
+            || name.chars().any(char::is_control)
+            || !name.strip_prefix('/').is_some_and(|path| {
+                path.split('/').all(|segment| {
+                    !segment.is_empty()
+                        && segment.trim() == segment
+                        && !matches!(segment, "." | "..")
+                })
+            })
+        {
+            return Err(Error::Invalid("supply an exact, full IdP group path".into()));
+        }
+        users::ensure_group(self.db.pool(), p.workspace_id, name).await
     }
 
     pub async fn get_baselines(&self, p: &Principal) -> vctx_core::Result<(Level, Level)> {
@@ -577,8 +612,8 @@ impl Services {
         parent: Option<Id>,
     ) -> vctx_core::Result<Vec<Node>> {
         if let Some(pid) = parent {
-            // Reading a folder you cannot see is a NotFound.
-            self.require(p, pid, Level::Read, "folder").await?;
+            let folder = nodes::get_by_id(self.db.pool(), p.workspace_id, pid).await?;
+            self.require_browse(p, &folder).await?;
         }
         let read_all = self.baseline(p).await? >= Level::Read;
         nodes::list_children(
@@ -602,7 +637,8 @@ impl Services {
         limit: i64,
     ) -> vctx_core::Result<vctx_core::page::Page<Node>> {
         if let Some(pid) = parent {
-            self.require(p, pid, Level::Read, "folder").await?;
+            let folder = nodes::get_by_id(self.db.pool(), p.workspace_id, pid).await?;
+            self.require_browse(p, &folder).await?;
         }
         let read_all = self.baseline(p).await? >= Level::Read;
         let rows = nodes::list_children_page(
@@ -627,6 +663,30 @@ impl Services {
                 })
             },
         ))
+    }
+
+    /// Resolve a navigation folder without granting access to its contents.
+    pub async fn browse_folder_by_path(&self, p: &Principal, path: &str) -> vctx_core::Result<Node> {
+        let folder = nodes::get_by_path(self.db.pool(), p.workspace_id, path).await?;
+        self.require_browse(p, &folder).await?;
+        Ok(folder)
+    }
+
+    async fn require_browse(&self, p: &Principal, folder: &Node) -> vctx_core::Result<()> {
+        match self.require(p, folder.id, Level::Read, &folder.path).await {
+            Err(Error::NotFound { .. }) if folder.kind == NodeKind::Folder => {
+                if nodes::can_navigate(
+                    self.db.pool(), p.workspace_id, p.kind.as_str(), p.key_id, folder.id,
+                )
+                .await?
+                {
+                    Ok(())
+                } else {
+                    Err(Error::NotFound { what: format!("`{}`", folder.path) })
+                }
+            }
+            result => result,
+        }
     }
 
     pub async fn get_content(
@@ -667,6 +727,39 @@ impl Services {
                 )
             })
             .collect())
+    }
+
+    /// Rename an unprotected file in place, keeping its ID and content history.
+    pub async fn rename_file(
+        &self,
+        p: &Principal,
+        id: Id,
+        new_name: &str,
+    ) -> vctx_core::Result<Node> {
+        if new_name.is_empty()
+            || new_name.trim() != new_name
+            || matches!(new_name, "." | "..")
+            || new_name.contains(['/', '\\'])
+            || new_name.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid("new name must be a single filename".into()));
+        }
+        let mut tx = self.db.pool().begin().await.map_err(crate::err::e)?;
+        let node = nodes::get_by_id(&mut *tx, p.workspace_id, id).await?;
+        self.require(p, id, Level::Edit, &node.path).await?;
+        if node.kind != NodeKind::File {
+            return Err(Error::Invalid("only files can be renamed by this operation".into()));
+        }
+        if nodes::is_protected(&mut *tx, id).await? {
+            return Err(Error::Conflict("file or folder is protected; rename not applied".into()));
+        }
+        if node.name == new_name {
+            return Ok(node);
+        }
+        nodes::rename(&mut *tx, id, new_name).await?;
+        let node = nodes::get_by_id(&mut *tx, p.workspace_id, id).await?;
+        tx.commit().await.map_err(crate::err::e)?;
+        Ok(node)
     }
 
     /// Exactly one selector per call: rename XOR move XOR

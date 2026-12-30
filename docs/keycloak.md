@@ -162,3 +162,24 @@ Notes learned the hard way here:
   meaningful groups (`eng`, `staff`), never the IdP-internal ones.
 - Emails in this deployment use the **`@vasile.example`** domain, so invite
   with `vctx members add --email someone@vasile.example --role member`.
+## Optional: IdP-managed workspace enrollment
+
+Leave these variables unset to keep the invitation-based login above. To
+automatically enroll users as `member` in an existing workspace, set
+`VCTX_OIDC_GROUP_WORKSPACE` to its name and configure one or both of:
+
+- `VCTX_OIDC_REQUIRED_GROUP`: an exact full path from the `groups` claim.
+- `VCTX_OIDC_ALLOWED_CLIENT_ROLE`: a role in
+  `resource_access[VCTX_OIDC_CLIENT_ID].roles`, not a realm role.
+
+Either configured grant is sufficient. This mode requires both
+`VCTX_OIDC_ISSUER` and `VCTX_OIDC_CLIENT_ID` for token verification. It
+matches folder ACLs against the literal full group paths in the token.
+An owner can register these paths via `PUT /v1/groups` before a user's
+first sign-in, then assign folder grants separately. Registration does not
+assign membership or access. Create the folders and ACLs for each vault;
+no directory layout is built in.
+
+Optionally set `VCTX_PEOPLE_READER_GROUP` to an exact full group path to let
+members of that group view the workspace roster. This does not grant the
+ability to change ACLs, membership, or keys.

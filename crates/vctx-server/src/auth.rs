@@ -17,6 +17,60 @@ use vctx_core::{Principal, PrincipalKind};
 use crate::api::ApiError;
 use crate::AppState;
 
+pub struct GroupAccess {
+    group: Option<String>,
+    client_role: Option<String>,
+    workspace: String,
+}
+
+impl GroupAccess {
+    pub fn from_env(oidc: Option<&crate::oidc::Oidc>) -> anyhow::Result<Option<Self>> {
+        let value = |name| match std::env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(error) => Err(anyhow::anyhow!("{name}: {error}")),
+        };
+        anyhow::ensure!(
+            std::env::var_os("VCTX_OIDC_ALLOWED_REALM_ROLE").is_none(),
+            "replace VCTX_OIDC_ALLOWED_REALM_ROLE with VCTX_OIDC_ALLOWED_CLIENT_ROLE"
+        );
+        match (
+            value("VCTX_OIDC_REQUIRED_GROUP")?,
+            value("VCTX_OIDC_ALLOWED_CLIENT_ROLE")?,
+            value("VCTX_OIDC_GROUP_WORKSPACE")?,
+        ) {
+            (None, None, None) => Ok(None),
+            (group, client_role, Some(workspace)) if group.is_some() || client_role.is_some() => {
+                anyhow::ensure!(
+                    group.as_ref().is_none_or(|group| {
+                        group.starts_with('/') && group.len() > 1 && group.trim() == group
+                    }) && client_role.as_ref().is_none_or(|role| {
+                        !role.is_empty() && role.trim() == role
+                    }) && !workspace.is_empty() && workspace.trim() == workspace,
+                    "set a full Keycloak group path and/or a client role, and a non-empty workspace name"
+                );
+                anyhow::ensure!(
+                    oidc.is_some_and(crate::oidc::Oidc::validates_audience),
+                    "Keycloak-managed access requires VCTX_OIDC_ISSUER and VCTX_OIDC_CLIENT_ID"
+                );
+                Ok(Some(Self {
+                    group,
+                    client_role,
+                    workspace,
+                }))
+            }
+            _ => anyhow::bail!(
+                "set VCTX_OIDC_GROUP_WORKSPACE with VCTX_OIDC_REQUIRED_GROUP and/or VCTX_OIDC_ALLOWED_CLIENT_ROLE"
+            ),
+        }
+    }
+
+    fn allows(&self, groups: &[String], client_roles: &[String]) -> bool {
+        self.group.as_ref().is_some_and(|group| groups.contains(group))
+            || self.client_role.as_ref().is_some_and(|role| client_roles.contains(role))
+    }
+}
+
 /// True when the bearer looks like a JWT (three dot-separated base64
 /// segments) rather than an API key.
 fn looks_jwt(token: &str) -> bool {
@@ -41,9 +95,8 @@ fn requested_workspace(req: &Request) -> Option<uuid::Uuid> {
 }
 
 /// Resolve any supported bearer to a Principal. API keys are a table
-/// lookup; JWTs go through OIDC validation + membership resolution — an
-/// owner must have added the user to the workspace: the token proves
-/// *who*, a `workspace_user` row decides *whether*.
+/// lookup; JWTs go through OIDC validation and either Keycloak-managed enrollment
+/// or the default invitation-based membership resolution.
 ///
 /// Takes owned header values (not `&Request`): `Request` is not `Sync`,
 /// so borrowing it across an await would make the future `!Send`.
@@ -62,15 +115,39 @@ async fn resolve(
             .authenticate(&token)
             .await
             .map_err(ApiError::unauthorized)?;
-        let resolved = vctx_db::users::resolve_login(
-            state.services.db_pool(),
-            workspace,
-            &id.subject,
-            id.email.as_deref(),
-            id.display.as_deref(),
-            &id.groups,
-        )
-        .await
+        let pool = state.services.db_pool();
+        let resolved = if let Some(access) = &state.oidc_group_access {
+            if !access.allows(&id.claimed_groups, &id.client_roles) {
+                return Err(ApiError::forbidden(
+                    "required Keycloak group membership or client role is missing",
+                ));
+            }
+            vctx_db::users::resolve_group_login(
+                pool,
+                &access.workspace,
+                workspace,
+                &id.subject,
+                id.display.as_deref(),
+                // In Keycloak-managed mode only literal group claims may
+                // match provisioned folder ACLs, never realm-role names.
+                &id.claimed_groups
+                    .into_iter()
+                    .filter(|name| name.starts_with('/') && name.trim() == name)
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .map(Some)
+        } else {
+            vctx_db::users::resolve_login(
+                pool,
+                workspace,
+                &id.subject,
+                id.email.as_deref(),
+                id.display.as_deref(),
+                &id.groups,
+            )
+            .await
+        }
         .map_err(ApiError::from)?;
         return resolved
             .map(|(ws, user_id, _role, groups)| Principal {
@@ -131,6 +208,25 @@ impl Deref for Authed {
     type Target = Principal;
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_configured_claim_grants_access_but_claim_types_do_not_substitute() {
+        let access = GroupAccess {
+            group: Some("/vcontext-users".into()),
+            client_role: Some("vcontext-access".into()),
+            workspace: "demo".into(),
+        };
+        assert!(access.allows(&["/vcontext-users".into()], &[]));
+        assert!(access.allows(&[], &["vcontext-access".into()]));
+        assert!(!access.allows(&["vcontext-access".into()], &["/vcontext-users".into()]));
+        assert!(!access.allows(&["/vcontext-users/other".into()], &["other".into()]));
+        assert!(!access.allows(&[], &[]));
     }
 }
 

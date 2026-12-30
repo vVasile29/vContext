@@ -154,6 +154,73 @@ pub async fn resolve_login(
     Ok(Some((ws_id, user_id, role, group_ids)))
 }
 
+/// Enroll a subject already authorized by the caller's IdP group check.
+/// Do not bind email-based invitations or allow a requested workspace to
+/// override the sole configured workspace.
+pub async fn resolve_group_login(
+    pool: &PgPool,
+    workspace_name: &str,
+    requested_workspace: Option<Id>,
+    subject: &str,
+    display: Option<&str>,
+    groups: &[String],
+) -> Result<(Id, Id, String, Vec<Id>)> {
+    let mut tx = pool.begin().await.map_err(e)?;
+    let ws: Option<Id> = sqlx::query_scalar("SELECT id FROM workspace WHERE name = $1")
+        .bind(workspace_name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(e)?;
+    let ws = ws
+        .filter(|ws| requested_workspace.is_none_or(|requested| requested == *ws))
+        .ok_or_else(|| Error::Forbidden("workspace is not available for group sign-in".into()))?;
+    let user_id: Id = sqlx::query_scalar(
+        "INSERT INTO \"user\" (id, subject, display) VALUES ($1, $2, $3) \
+         ON CONFLICT (subject) DO UPDATE SET display = COALESCE(EXCLUDED.display, \"user\".display) \
+         RETURNING id",
+    )
+    .bind(vctx_core::new_id())
+    .bind(subject)
+    .bind(display)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(e)?;
+    sqlx::query(
+        "INSERT INTO workspace_user (workspace_id, user_id, role) VALUES ($1, $2, 'member') \
+         ON CONFLICT (workspace_id, user_id) DO NOTHING",
+    )
+    .bind(ws)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?;
+    let role = sqlx::query_scalar(
+        "SELECT role FROM workspace_user WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(ws)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(e)?;
+    tx.commit().await.map_err(e)?;
+    let group_ids = sync_groups(pool, ws, user_id, groups).await?;
+    Ok((ws, user_id, role, group_ids))
+}
+
+pub(crate) async fn ensure_group(pool: &PgPool, workspace: Id, name: &str) -> Result<Id> {
+    sqlx::query_scalar(
+        "INSERT INTO \"group\" (id, workspace_id, name) VALUES ($1, $2, $3) \
+         ON CONFLICT (workspace_id, name) DO UPDATE SET name = EXCLUDED.name \
+         RETURNING id",
+    )
+    .bind(vctx_core::new_id())
+    .bind(workspace)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .map_err(e)
+}
+
 /// Ensure workspace group rows for the claimed names and make the user's
 /// group membership exactly match the token.
 pub async fn sync_groups(pool: &PgPool, ws: Id, user_id: Id, names: &[String]) -> Result<Vec<Id>> {
@@ -163,18 +230,7 @@ pub async fn sync_groups(pool: &PgPool, ws: Id, user_id: Id, names: &[String]) -
         if trimmed.is_empty() || trimmed.len() > 200 {
             continue;
         }
-        let id = sqlx::query_as::<_, (Id,)>(
-            "INSERT INTO \"group\" (id, workspace_id, name) VALUES ($1, $2, $3) \
-             ON CONFLICT (workspace_id, name) DO UPDATE SET name = EXCLUDED.name \
-             RETURNING id",
-        )
-        .bind(vctx_core::new_id())
-        .bind(ws)
-        .bind(trimmed)
-        .fetch_one(pool)
-        .await
-        .map_err(e)?
-        .0;
+        let id = ensure_group(pool, ws, trimmed).await?;
         ids.push(id);
     }
     // Replace: memberships not in the token are revoked.

@@ -75,6 +75,41 @@ async fn assert_search(env: &Env, p: &Principal, expected: &[&str]) {
 }
 
 #[tokio::test]
+async fn nested_group_grant_exposes_navigation_but_not_siblings_or_parent_files() {
+    let env = Env::new().await;
+    for path in [
+        "company/index.md",
+        "departments/index.md",
+        "departments/engineering/note.md",
+        "departments/hr/secret.md",
+    ] {
+        env.put(path, "zebra migration guide\n").await;
+    }
+    let services = &env.services;
+    services.set_baselines(&env.owner, Level::Edit, Level::None).await.unwrap();
+    let group = "/vault-users/engineering/editors";
+    services.add_member(&env.owner, Some("editor"), None, None, "member").await.unwrap();
+    let (_, key_id, _, groups) =
+        vctx_db::users::resolve_login(services.db_pool(), Some(env.ws), "editor", None, None, &[group.into()])
+            .await.unwrap().unwrap();
+    for (path, level) in [("company", Level::Read), ("departments/engineering", Level::Edit)] {
+        let node = services.get_node_by_path(&env.owner, path).await.unwrap();
+        services.grant_principal(&env.owner, "group", groups[0], Some(node.id), level).await.unwrap();
+    }
+    let editor = Principal { workspace_id: env.ws, key_id, actor: "editor".into(), kind: PrincipalKind::User, groups };
+    assert_listing(&env, &editor, None, &["company", "departments"]).await;
+    let parent = services.browse_folder_by_path(&editor, "departments").await.unwrap();
+    assert_listing(&env, &editor, Some(parent.id), &["departments/engineering"]).await;
+    for path in ["departments", "departments/index.md", "departments/hr/secret.md"] {
+        assert!(matches!(services.get_node_by_path(&editor, path).await, Err(Error::NotFound { .. })));
+    }
+    assert!(matches!(services.browse_folder_by_path(&editor, "departments/hr").await, Err(Error::NotFound { .. })));
+    assert_search(&env, &editor, &["company/index.md", "departments/engineering/note.md"]).await;
+    assert!(services.create_file(&editor, "departments/engineering/allowed.md", "allowed").await.is_ok());
+    assert!(services.create_file(&editor, "departments/forbidden.md", "forbidden").await.is_err());
+}
+
+#[tokio::test]
 async fn api_key_read_and_edit_baselines_allow_workspace_discovery() {
     let env = fixture().await;
     let (key_id, _) = env

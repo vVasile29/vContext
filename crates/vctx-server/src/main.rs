@@ -26,6 +26,7 @@ pub struct AppState {
     pub git: vctx_git::GitEngine,
     /// OIDC (Keycloak) verification for user tokens; None = keys only.
     pub oidc: Option<Arc<oidc::Oidc>>,
+    pub oidc_group_access: Option<auth::GroupAccess>,
 }
 
 #[tokio::main]
@@ -77,6 +78,23 @@ async fn main() -> anyhow::Result<()> {
         "embedder ready"
     );
     let oidc = oidc::Oidc::from_env().map(Arc::new);
+    let oidc_group_access = auth::GroupAccess::from_env(oidc.as_deref())?;
+    let people_reader_group: Option<Arc<str>> = match std::env::var("VCTX_PEOPLE_READER_GROUP") {
+        Ok(group) => {
+            anyhow::ensure!(
+                oidc_group_access.is_some()
+                    && group.starts_with('/')
+                    && group.split('/').skip(1).all(|part| {
+                        !part.is_empty() && part.trim() == part && !matches!(part, "." | "..")
+                    })
+                    && group.len() <= 200 && !group.chars().any(char::is_control),
+                "VCTX_PEOPLE_READER_GROUP requires Keycloak-managed access and a full group path"
+            );
+            Some(Arc::from(group))
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     if let Some(o) = &oidc {
         tracing::info!(issuer = %o.issuer_summary(), "OIDC enabled — user tokens accepted");
     }
@@ -109,8 +127,11 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => Arc::new(vctx_core::expand::NoExpander),
     };
-    let new_services =
-        || Services::new(db.clone(), embedder.clone()).with_expander(expander.clone());
+    let new_services = || {
+        Services::new(db.clone(), embedder.clone())
+            .with_expander(expander.clone())
+            .with_people_reader_group(people_reader_group.clone())
+    };
     let state = Arc::new(AppState {
         engine: sync::SyncEngine::new(new_services(), vctx_connectors::Registry::builtin()),
         git: vctx_git::GitEngine::new(
@@ -119,6 +140,7 @@ async fn main() -> anyhow::Result<()> {
         ),
         services: new_services(),
         oidc,
+        oidc_group_access,
     });
 
     // Continuous updates: heartbeat that runs whichever sources are due,
@@ -182,7 +204,7 @@ async fn main() -> anyhow::Result<()> {
             "/v1/members/{id}",
             axum::routing::patch(api::set_member_role).delete(api::remove_member),
         )
-        .route("/v1/groups", get(api::list_groups))
+        .route("/v1/groups", get(api::list_groups).put(api::register_group))
         .route(
             "/v1/workspace",
             get(api::get_workspace).put(api::update_workspace),
@@ -210,9 +232,25 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/admin/init", post(api::init))
         .merge(api_routes)
-        .merge(mcp_router)
+        .merge(mcp_router);
+    // Managed deployments turn this off once their private bootstrap is done.
+    // Only the explicit value "true" enables it when configured.
+    let bootstrap_enabled = match std::env::var("VCTX_BOOTSTRAP_ENABLED") {
+        Ok(value) => value == "true",
+        Err(std::env::VarError::NotPresent) => true,
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    };
+    let app = if bootstrap_enabled {
+        app.route("/v1/admin/init", post(api::init))
+    } else {
+        // Explicitly deny this path rather than falling through to MCP auth.
+        app.route(
+            "/v1/admin/init",
+            post(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
+    };
+    let app = app
         .with_state(state)
         .layer(TraceLayer::new_for_http());
 

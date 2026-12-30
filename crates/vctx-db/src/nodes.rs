@@ -99,9 +99,42 @@ where
     })
 }
 
+// Only browsing uses these ancestors; content and search keep their ACLs.
+const NAVIGATION_CTE: &str = ", navigation AS ( \
+    SELECT n.parent_id AS id FROM node n JOIN granted g ON g.id = n.id \
+      JOIN paths p ON p.id = n.id WHERE n.parent_id IS NOT NULL \
+    UNION \
+    SELECT n.parent_id FROM node n JOIN navigation a ON a.id = n.id \
+      WHERE n.parent_id IS NOT NULL AND n.deleted_at IS NULL \
+)";
+const BROWSE_PRED: &str = "(n.id IN (SELECT id FROM readable) OR \
+    (n.kind = 'folder' AND n.id IN (SELECT id FROM navigation)))";
+
+pub(crate) async fn can_navigate(
+    pool: &sqlx::PgPool,
+    ws: Id,
+    ptype: &str,
+    key: Id,
+    folder: Id,
+) -> vctx_core::Result<bool> {
+    let sql = format!(
+        "{PATHS_CTE} {} {NAVIGATION_CTE} SELECT EXISTS \
+         (SELECT 1 FROM navigation WHERE id = $4)",
+        crate::acl::READABLE_CTES,
+    );
+    sqlx::query_scalar(&sql)
+        .bind(ws)
+        .bind(ptype)
+        .bind(key)
+        .bind(folder)
+        .fetch_one(pool)
+        .await
+        .map_err(e)
+}
+
 /// Direct children of `parent` (nil parent = workspace root), folders first.
 /// Principals with a none baseline only see children inside their granted
-/// subtrees (`read_all` = baseline is at least Read, skip the filter).
+/// subtrees and the folders leading to them (`read_all` skips the filter).
 pub async fn list_children<'e, E>(
     exec: E,
     ws: Id,
@@ -120,15 +153,14 @@ where
         )
     } else {
         format!(
-            "{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
-            WHERE n.parent_id IS NOT DISTINCT FROM $5 AND {} ORDER BY n.kind, lower(n.name)",
+            "{PATHS_CTE} {} {NAVIGATION_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+            WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {BROWSE_PRED} ORDER BY n.kind, lower(n.name)",
             crate::acl::READABLE_CTES,
-            crate::acl::READABLE_PRED
         )
     };
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
     if !read_all {
-        q = q.bind(ptype).bind(key).bind(read_all);
+        q = q.bind(ptype).bind(key);
     }
     let rows = q.bind(parent).fetch_all(exec).await.map_err(e)?;
     Ok(rows.into_iter().map(|r| r.into_node(ws)).collect())
@@ -153,7 +185,7 @@ where
 {
     // Placeholder layout (positions shift once `after` appends):
     //   read_all:  $1 ws $2 parent [$3..$5 after] $6/$N limit
-    //   !read_all: $1 ws $2 ptype $3 key $4 read_all $5 parent [$6..$8 after] $9/$N limit
+    //   !read_all: $1 ws $2 ptype $3 key $4 parent [$5..$7 after] $8/$N limit
     let base = if read_all {
         format!(
             "{PATHS_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
@@ -161,13 +193,12 @@ where
         )
     } else {
         format!(
-            "{PATHS_CTE} {} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
-             WHERE n.parent_id IS NOT DISTINCT FROM $5 AND {}",
+            "{PATHS_CTE} {} {NAVIGATION_CTE} SELECT {NODE_COLS} FROM node n JOIN paths p ON p.id = n.id \
+             WHERE n.parent_id IS NOT DISTINCT FROM $4 AND {BROWSE_PRED}",
             crate::acl::READABLE_CTES,
-            crate::acl::READABLE_PRED
         )
     };
-    let key_at = if read_all { 3 } else { 6 };
+    let key_at = if read_all { 3 } else { 5 };
     let sql = format!(
         "{base}{} ORDER BY n.kind, lower(n.name), n.id LIMIT ${}",
         after
@@ -181,7 +212,7 @@ where
     );
     let mut q = sqlx::query_as::<_, NodeRow>(&sql).bind(ws);
     if !read_all {
-        q = q.bind(ptype).bind(key).bind(read_all);
+        q = q.bind(ptype).bind(key);
     }
     q = q.bind(parent);
     if let Some(c) = after {

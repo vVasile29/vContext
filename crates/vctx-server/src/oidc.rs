@@ -17,7 +17,7 @@
 
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::RwLock;
 
 pub struct Oidc {
@@ -55,6 +55,10 @@ pub struct Identity {
     pub email: Option<String>,
     pub display: Option<String>,
     pub groups: Vec<String>,
+    /// Literal group memberships, excluding realm roles used by folder ACLs.
+    pub claimed_groups: Vec<String>,
+    /// Roles from the configured audience's resource_access entry only.
+    pub client_roles: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,11 +73,13 @@ struct Claims {
     #[serde(default)]
     groups: Option<Vec<String>>,
     #[serde(default)]
-    realm_access: Option<RealmAccess>,
+    realm_access: Option<RoleClaims>,
+    #[serde(default)]
+    resource_access: BTreeMap<String, RoleClaims>,
 }
 
 #[derive(Deserialize)]
-struct RealmAccess {
+struct RoleClaims {
     #[serde(default)]
     roles: Vec<String>,
 }
@@ -115,6 +121,10 @@ impl Oidc {
         &self.issuer
     }
 
+    pub fn validates_audience(&self) -> bool {
+        self.client_id.is_some()
+    }
+
     /// Validate a bearer token and extract the identity.
     pub async fn authenticate(&self, token: &str) -> Result<Identity, String> {
         let header = decode_header(token).map_err(|e| format!("jwt header: {e}"))?;
@@ -148,16 +158,24 @@ impl Oidc {
                 Vec::new()
             }
         };
-        groups.extend(claimed);
+        groups.extend(claimed.iter().cloned());
         if let Some(ra) = c.realm_access {
             groups.extend(ra.roles);
         }
+        let client_roles = self
+            .client_id
+            .as_ref()
+            .and_then(|client| c.resource_access.get(client))
+            .map(|access| access.roles.clone())
+            .unwrap_or_default();
 
         Ok(Identity {
             subject: c.sub,
             email: c.email,
             display: c.name.or(c.preferred_username),
             groups: groups.into_iter().collect(),
+            claimed_groups: claimed,
+            client_roles,
         })
     }
 

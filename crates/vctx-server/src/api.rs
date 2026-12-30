@@ -171,7 +171,7 @@ pub async fn tree(
         .as_deref()
         .filter(|p| !p.trim_matches('/').is_empty())
     {
-        Some(p) => Some(services(&state).get_node_by_path(&principal, p).await?),
+        Some(p) => Some(services(&state).browse_folder_by_path(&principal, p).await?),
         None => None,
     };
     let after = q
@@ -746,6 +746,21 @@ pub async fn list_groups(
     Ok(Json(
         json!({ "groups": services(&state).list_groups(&principal).await? }),
     ))
+}
+
+#[derive(serde::Deserialize)]
+pub struct RegisterGroupReq {
+    name: String,
+}
+
+/// PUT /v1/groups — register an IdP group without changing its members (owner).
+pub async fn register_group(
+    State(state): State<Arc<AppState>>,
+    principal: Authed,
+    Json(req): Json<RegisterGroupReq>,
+) -> ApiResult<serde_json::Value> {
+    let id = services(&state).register_group(&principal, &req.name).await?;
+    Ok(Json(json!({ "id": id, "name": req.name })))
 }
 
 /// GET/PUT /v1/workspace — role baselines (owner).

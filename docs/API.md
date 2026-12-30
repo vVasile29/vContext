@@ -68,6 +68,12 @@ resolution: pending|applied|rejected`), **SearchHit**
 | `GET /healthz` | liveness, no auth |
 | `POST /v1/admin/init` | `{workspace, keyName}` → `{workspaceId, keyName, plaintextKey}`. One-shot; closed once any key exists. |
 
+Managed deployments can set `VCTX_BOOTSTRAP_ENABLED=false` after private
+bootstrap to disable the endpoint. Keep bootstrap off public ingress.
+`PUT /v1/groups` is an owner-only administrative endpoint: send
+`{"name":"/parent/group"}` to register an exact IdP path without assigning
+members or granting access.
+
 ## Tree & files
 
 | | |
@@ -82,6 +88,11 @@ resolution: pending|applied|rejected`), **SearchHit**
 | `PATCH /v1/files/{id}` | exactly one of `{name}` / `{parentId}` (null = root) / `{protected}`. `protected` needs `full`. |
 | `DELETE /v1/files/{id}?recursive=` | **204**; refuses protected, and non-empty folders unless `recursive=true` |
 | `GET /v1/files/{id}/history` | `{versions: [{version, sha256, createdAt}]}` |
+
+Tree listings (including MCP `list_directory`) show navigation-only ancestors
+of readable nodes. These folders let a reader reach a granted subtree without
+granting access to sibling folders or files. Direct reads, search, and writes
+still require their normal grants.
 
 ## Changes (review)
 
@@ -194,7 +205,7 @@ Notes:
 ## MCP
 
 `POST /mcp` — Streamable HTTP MCP (bearer key), stateless, JSON answers.
-17 tools: `search_context, read_file, write_file, update_file,
+18 tools: `search_context, read_file, write_file, update_file, rename_file,
 propose_change, list_changes, get_change, accept_change, reject_change,
 resolve_change, list_directory, whoami, list_members, list_groups,
 list_skills, get_skill, folder_context`.

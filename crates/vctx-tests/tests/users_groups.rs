@@ -59,6 +59,82 @@ async fn login_without_membership_is_denied() {
 }
 
 #[tokio::test]
+async fn group_sign_in_enrolls_by_subject_in_only_the_configured_workspace() {
+    let env = Env::new().await;
+    let pool = env.services.db_pool();
+    let workspace: String = sqlx::query_scalar("SELECT name FROM workspace WHERE id = $1")
+        .bind(env.ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let subject = "kc-group-test";
+    let groups = ["/vcontext-users".to_owned()];
+    let sign_in = |requested| {
+        vctx_db::users::resolve_group_login(pool, &workspace, requested, subject, None, &groups)
+    };
+    assert!(matches!(
+        sign_in(Some(vctx_core::new_id())).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(login(&env, subject, None, &[]).await.is_none());
+    let (ws, user, role, group_ids) = sign_in(None).await.unwrap();
+    assert_eq!(ws, env.ws);
+    assert_eq!(role, "member");
+    assert_eq!(group_ids.len(), 1);
+    assert_eq!(sign_in(Some(ws)).await.unwrap().1, user);
+}
+
+#[tokio::test]
+async fn configured_maintainers_can_read_the_roster_but_not_manage_groups() {
+    let env = Env::new().await;
+    let path = "/vcontext-users/vault-maintainers";
+    let services = env
+        .services
+        .clone()
+        .with_people_reader_group(Some(std::sync::Arc::from(path)));
+    services
+        .add_member(&env.owner, Some("kc-maintainer"), None, None, "member")
+        .await
+        .unwrap();
+    let (id, _, groups) = login(&env, "kc-maintainer", None, &[path]).await.unwrap();
+    let maintainer = user_p(&env, id, groups);
+    assert!(services.list_members(&maintainer).await.is_ok());
+    assert!(services.list_groups(&maintainer).await.is_ok());
+    assert!(matches!(
+        services.register_group(&maintainer, "/unauthorized").await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        services.list_members(&user_p(&env, id, vec![])).await,
+        Err(Error::Forbidden(_))
+    ));
+}
+
+#[tokio::test]
+async fn owner_can_register_a_group_before_first_sign_in() {
+    let env = Env::new().await;
+    let path = "/vcontext-users/engineering/editors";
+    let id = env.services.register_group(&env.owner, path).await.unwrap();
+    assert_eq!(env.services.register_group(&env.owner, path).await.unwrap(), id);
+    assert!(matches!(
+        env.services.register_group(&env.owner, "engineering/editors").await,
+        Err(Error::Invalid(_))
+    ));
+    let groups = env.services.list_groups(&env.owner).await.unwrap();
+    assert!(groups.iter().any(|g| g.id == id && g.members.is_empty()));
+    env.services
+        .add_member(&env.owner, Some("kc-editor"), None, None, "member")
+        .await
+        .unwrap();
+    let (member, _, claims) = login(&env, "kc-editor", None, &[path]).await.unwrap();
+    assert_eq!(claims, vec![id]);
+    assert!(matches!(
+        env.services.register_group(&user_p(&env, member, claims), path).await,
+        Err(Error::Forbidden(_))
+    ));
+}
+
+#[tokio::test]
 async fn jit_login_links_preprovisioned_email_row() {
     let env = Env::new().await;
     // Owner invites by email before Dana ever logs in.

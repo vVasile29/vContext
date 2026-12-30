@@ -8,11 +8,45 @@
 
 use vctx_core::{ChangeStatus, EditKind, Id, Level};
 use vctx_db::services::EditInput;
-use vctx_mcp::{params, ChangeIdParams, ResolveParams, VctxMcp};
+use vctx_mcp::{params, ChangeIdParams, RenameParams, ResolveParams, VctxMcp};
 use vctx_tests::Env;
 
 fn mcp(env: &Env) -> VctxMcp {
     VctxMcp::new(env.services.clone(), env.owner.clone())
+}
+
+#[tokio::test]
+async fn rename_preserves_history_and_respects_access() {
+    let env = Env::new().await;
+    env.put("work/note.md", "first").await;
+    env.put("work/note.md", "second").await;
+    env.put("work/existing.md", "unmodified").await;
+    let services = &env.services;
+    let old = services.get_node_by_path(&env.owner, "work/note.md").await.unwrap();
+    let history = services.get_history(&env.owner, old.id).await.unwrap();
+    assert_eq!(history.len(), 2);
+    let work = services.get_node_by_path(&env.owner, "work").await.unwrap();
+    let (key_id, _) = services.create_api_key(&env.owner, "scoped-editor").await.unwrap();
+    services.grant_access(&env.owner, key_id, None, Level::Read).await.unwrap();
+    let editor = vctx_core::Principal { key_id, ..env.owner.clone() };
+    let tool = VctxMcp::new(services.clone(), editor);
+    let rename = |name: &str| params(RenameParams {
+        path_or_id: old.id.to_string(),
+        new_name: name.to_owned(),
+    });
+    assert_eq!(tool.rename_file(rename("renamed.md")).await.unwrap().is_error, Some(true));
+    services.grant_access(&env.owner, key_id, Some(work.id), Level::Edit).await.unwrap();
+    for rejected in ["existing.md", "../outside.md"] {
+        assert_eq!(tool.rename_file(rename(rejected)).await.unwrap().is_error, Some(true));
+    }
+    assert_ne!(tool.rename_file(rename("renamed.md")).await.unwrap().is_error, Some(true));
+    let node = services.get_node_by_path(&env.owner, "work/renamed.md").await.unwrap();
+    assert_eq!((node.id, node.version), (old.id, old.version));
+    assert_eq!(services.get_history(&env.owner, node.id).await.unwrap(), history);
+    services.update_node(&env.owner, work.id, None, None, Some(true)).await.unwrap();
+    assert_eq!(tool.rename_file(rename("protected.md")).await.unwrap().is_error, Some(true));
+    assert_eq!(env.cat("work/renamed.md").await, "second");
+    assert_eq!(env.cat("work/existing.md").await, "unmodified");
 }
 
 /// Edit ids in the order `get_change` prints them: lines like

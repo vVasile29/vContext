@@ -163,25 +163,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `--check`: probe healthz + credentials without touching the TTY.
+/// `--check`: probe the authenticated API and vault tree without touching the TTY.
 async fn check(
     base: &str,
     connection: vctx_client_config::Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
     match connection.profile_name() {
         Some(profile) => println!("profile  {profile}"),
         None => println!("profile  legacy"),
-    }
-    match http.get(format!("{base}/healthz")).send().await {
-        Ok(r) if r.status().is_success() => println!("server   {base} — healthz ok"),
-        Ok(r) => {
-            println!("server   {base} — healthz {}", r.status());
-            return Err("server unhealthy".into());
-        }
-        Err(e) => return Err(format!("cannot reach {base}: {e}").into()),
     }
     if !connection.has_credentials() {
         return Err(
@@ -191,6 +180,7 @@ async fn check(
     let client = Client::new(connection);
     match client.me().await {
         Ok(v) => {
+            println!("server   {base} — authenticated API reachable");
             let groups = v["groups"]
                 .as_array()
                 .map(|g| {
@@ -209,6 +199,9 @@ async fn check(
             if !groups.is_empty() {
                 println!("groups   {groups}");
             }
+            let tree = client.tree("").await?;
+            let children = tree["children"].as_array().ok_or("invalid vault tree response")?;
+            println!("vault    {} visible root entries", children.len());
             println!("ready    run vctx-tui without --check");
             Ok(())
         }

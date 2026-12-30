@@ -87,6 +87,14 @@ pub struct TargetParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RenameParams {
+    /// Existing file ID or repository path. Prefer the ID from read_file.
+    pub path_or_id: String,
+    /// New filename, including its extension, without any directory.
+    pub new_name: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ListParams {
     /// Folder path; omit for the workspace root.
     #[serde(default)]
@@ -229,7 +237,7 @@ impl VctxMcp {
         Parameters(ListParams { path }): Parameters<ListParams>,
     ) -> Result<String, ErrorData> {
         let parent = match path.as_deref().filter(|p| !p.trim_matches('/').is_empty()) {
-            Some(p) => match self.services.get_node_by_path(&self.principal, p).await {
+            Some(p) => match self.services.browse_folder_by_path(&self.principal, p).await {
                 Ok(n) => Some(n),
                 Err(e) => return fail_txt(format!("not found: {p} ({}) ", e.code())),
             },
@@ -339,6 +347,27 @@ impl VctxMcp {
                      Re-read the file, resolve the conflict in your copy against these markers, then retry:\n{merged}"
                 ))],
             )),
+            Err(e) => fail(format!("{} ({})", e, e.code())),
+        }
+    }
+
+    #[tool(
+        description = "Rename an unprotected file in its current folder. Pass a filename, not a path. Requires edit access, never overwrites, and preserves the file ID and history. Protected files and folders cannot be renamed with this tool.",
+        annotations(destructive_hint = true)
+    )]
+    pub async fn rename_file(
+        &self,
+        Parameters(RenameParams { path_or_id, new_name }): Parameters<RenameParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let node = match self.resolve(&path_or_id).await {
+            Ok(node) => node,
+            Err(e) => return fail(format!("{} ({})", e, e.code())),
+        };
+        match self.services.rename_file(&self.principal, node.id, &new_name).await {
+            Ok(node) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "renamed to {} (id {}, version {})",
+                node.path, node.id, node.version
+            ))])),
             Err(e) => fail(format!("{} ({})", e, e.code())),
         }
     }
